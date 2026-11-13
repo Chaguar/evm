@@ -14,11 +14,12 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	fxcommon "github.com/hyperledger/fabric-x-evm/common"
+	"github.com/hyperledger/fabric-x-evm/endorser/execution"
 	"github.com/hyperledger/fabric-x-evm/endorser/storage"
 	"github.com/hyperledger/fabric-x-sdk/state"
 )
 
-// failingSnapshotter is a state.Snapshotter whose snapshots never open.
+// failingSnapshotter is an execution.Store whose snapshots never open.
 type failingSnapshotter struct{ err error }
 
 func (f failingSnapshotter) Snapshot(context.Context) (state.Snapshot, error) { return nil, f.err }
@@ -27,7 +28,9 @@ func (f failingSnapshotter) SnapshotAt(context.Context, uint64) (state.Snapshot,
 	return nil, f.err
 }
 
-func newTestEngineWrapper(kvs state.Snapshotter) *EVMEngineWrapper {
+func (f failingSnapshotter) BlockNumber(context.Context) (uint64, error) { return 0, f.err }
+
+func newTestEngineWrapper(kvs execution.Store) *EVMEngineWrapper {
 	return NewEVMEngineWrapper("testns", kvs, testEVMConfig(), true, nil)
 }
 
@@ -44,7 +47,7 @@ func TestEVMEngineWrapper_ExecuteBlockTime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newTestEngineWrapper(storage.NewLightKVS(8))
 
-			res, err := w.Execute(t.Context(), signedCreate(t, 0, codeLogStop), tc.blockTime)
+			res, err := w.Execute(t.Context(), signedCreate(t, 0, codeLogStop), 1, tc.blockTime)
 			if err != nil {
 				t.Fatalf("Execute: %v", err)
 			}
@@ -99,7 +102,7 @@ func TestEVMEngineWrapper_SnapshotFailure(t *testing.T) {
 	w := newTestEngineWrapper(failingSnapshotter{err: want})
 	to := common.HexToAddress("0xdead")
 
-	if _, err := w.Execute(t.Context(), signedCreate(t, 0, codeLogStop), 0); !errors.Is(err, want) {
+	if _, err := w.Execute(t.Context(), signedCreate(t, 0, codeLogStop), 1, 0); !errors.Is(err, want) {
 		t.Errorf("Execute error = %v, want %v", err, want)
 	}
 	if _, _, err := w.Call(t.Context(), ethereum.CallMsg{To: &to}, nil); !errors.Is(err, want) {

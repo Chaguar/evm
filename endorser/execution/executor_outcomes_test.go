@@ -41,7 +41,7 @@ func TestEVMEngineExecute_NonceTooHighIsRejected(t *testing.T) {
 	eng := newTestEngine(newTestBackend(t, "exec_nonce_high"))
 	tx := signTestTx(t, types.NewTransaction(5, ethcommon.HexToAddress("0xdead"), big.NewInt(0), 21_000, big.NewInt(1), nil))
 
-	res, err := eng.Execute(t.Context(), tx, 1_700_000_000)
+	res, err := eng.Execute(t.Context(), tx, 1, 1_700_000_000)
 	requireRejected(t, res, err, gethcore.ErrNonceTooHigh)
 }
 
@@ -50,7 +50,7 @@ func TestEVMEngineExecute_IntrinsicGasTooLowIsRejected(t *testing.T) {
 	eng := newTestEngine(newTestBackend(t, "exec_intrinsic_gas"))
 	tx := signTestTx(t, types.NewTransaction(0, ethcommon.HexToAddress("0xdead"), big.NewInt(0), 1_000, big.NewInt(1), nil))
 
-	res, err := eng.Execute(t.Context(), tx, 1_700_000_000)
+	res, err := eng.Execute(t.Context(), tx, 1, 1_700_000_000)
 	requireRejected(t, res, err, gethcore.ErrIntrinsicGas)
 }
 
@@ -66,7 +66,7 @@ func TestEVMEngineExecute_WrongChainSignatureIsRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := eng.Execute(t.Context(), tx, 1_700_000_000)
+	res, err := eng.Execute(t.Context(), tx, 1, 1_700_000_000)
 	requireRejected(t, res, err, types.ErrInvalidChainId)
 }
 
@@ -79,13 +79,15 @@ func (f failingSnapshotter) SnapshotAt(context.Context, uint64) (ReadStore, erro
 	return nil, f.err
 }
 
+func (f failingSnapshotter) BlockNumber(context.Context) (uint64, error) { return 0, f.err }
+
 // A state snapshot that cannot be opened fails the call with that error, not as a rejection.
 func TestEVMEngineExecute_SnapshotFailureIsReturned(t *testing.T) {
 	want := errors.New("snapshot unavailable")
 	eng := NewEVMEngine(Namespace, failingSnapshotter{err: want}, newTestEngine(nil).evmConfig, false)
 	tx := signTestTx(t, types.NewTransaction(0, ethcommon.HexToAddress("0xdead"), big.NewInt(0), 21_000, big.NewInt(1), nil))
 
-	res, err := eng.Execute(t.Context(), tx, 1_700_000_000)
+	res, err := eng.Execute(t.Context(), tx, 1, 1_700_000_000)
 	if !errors.Is(err, want) {
 		t.Fatalf("error = %v, want %v", err, want)
 	}

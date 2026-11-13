@@ -32,6 +32,10 @@ func (w *testVersionedDBSnapshotter) SnapshotAt(_ context.Context, block uint64)
 	return &testVersionedDBReader{db: w.db, blockNumber: block}, nil
 }
 
+func (w *testVersionedDBSnapshotter) BlockNumber(ctx context.Context) (uint64, error) {
+	return w.db.BlockNumber(ctx)
+}
+
 type testVersionedDBReader struct {
 	db          *state.VersionedDB
 	blockNumber uint64
@@ -40,5 +44,7 @@ type testVersionedDBReader struct {
 func (r *testVersionedDBReader) Get(namespace, key string) (*blocks.WriteRecord, error) {
 	return r.db.GetAt(namespace, key, r.blockNumber)
 }
+
+func (r *testVersionedDBReader) BlockNumber() uint64 { return r.blockNumber }
 
 func (r *testVersionedDBReader) Close() error { return nil }
