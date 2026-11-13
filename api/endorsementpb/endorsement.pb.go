@@ -38,7 +38,11 @@ type ExecuteRequest struct {
 	Invocation *Invocation `protobuf:"bytes,3,opt,name=invocation,proto3" json:"invocation,omitempty"`
 	// Unix seconds for EVM block.timestamp. Set once by the gateway at request
 	// construction so all endorsers share the same value.
-	Timestamp     int64 `protobuf:"varint,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Timestamp int64 `protobuf:"varint,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	// EVM block.number for execution. Set once by the gateway (its height + 1)
+	// so all endorsers share the same value. Required: an endorser rejects 0,
+	// so gateways and endorsers have to be upgraded together.
+	BlockNumber   uint64 `protobuf:"varint,5,opt,name=block_number,json=blockNumber,proto3" json:"block_number,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -97,6 +101,13 @@ func (x *ExecuteRequest) GetInvocation() *Invocation {
 func (x *ExecuteRequest) GetTimestamp() int64 {
 	if x != nil {
 		return x.Timestamp
+	}
+	return 0
+}
+
+func (x *ExecuteRequest) GetBlockNumber() uint64 {
+	if x != nil {
+		return x.BlockNumber
 	}
 	return 0
 }
@@ -278,8 +289,15 @@ type CallRequest struct {
 	GasPrice []byte `protobuf:"bytes,4,opt,name=gas_price,json=gasPrice,proto3" json:"gas_price,omitempty"`
 	Value    []byte `protobuf:"bytes,5,opt,name=value,proto3" json:"value,omitempty"`
 	Data     []byte `protobuf:"bytes,6,opt,name=data,proto3" json:"data,omitempty"`
-	// Absent means latest.
-	BlockNumber   *uint64 `protobuf:"varint,7,opt,name=block_number,json=blockNumber,proto3,oneof" json:"block_number,omitempty"`
+	// The block to run against; neither set means latest. block_number keeps
+	// field 7 of the former `optional uint64 block_number`, so both are the
+	// same on the wire.
+	//
+	// Types that are valid to be assigned to Block:
+	//
+	//	*CallRequest_BlockNumber
+	//	*CallRequest_Pending
+	Block         isCallRequest_Block `protobuf_oneof:"block"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -356,12 +374,49 @@ func (x *CallRequest) GetData() []byte {
 	return nil
 }
 
+func (x *CallRequest) GetBlock() isCallRequest_Block {
+	if x != nil {
+		return x.Block
+	}
+	return nil
+}
+
 func (x *CallRequest) GetBlockNumber() uint64 {
-	if x != nil && x.BlockNumber != nil {
-		return *x.BlockNumber
+	if x != nil {
+		if x, ok := x.Block.(*CallRequest_BlockNumber); ok {
+			return x.BlockNumber
+		}
 	}
 	return 0
 }
+
+func (x *CallRequest) GetPending() bool {
+	if x != nil {
+		if x, ok := x.Block.(*CallRequest_Pending); ok {
+			return x.Pending
+		}
+	}
+	return false
+}
+
+type isCallRequest_Block interface {
+	isCallRequest_Block()
+}
+
+type CallRequest_BlockNumber struct {
+	// A committed block: its state, and its number as EVM block.number.
+	BlockNumber uint64 `protobuf:"varint,7,opt,name=block_number,json=blockNumber,proto3,oneof"`
+}
+
+type CallRequest_Pending struct {
+	// Ethereum's "pending" block: the latest state, executed as the next
+	// block (block.number = height + 1). Always true when set.
+	Pending bool `protobuf:"varint,8,opt,name=pending,proto3,oneof"`
+}
+
+func (*CallRequest_BlockNumber) isCallRequest_Block() {}
+
+func (*CallRequest_Pending) isCallRequest_Block() {}
 
 type CallResponse struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
@@ -834,7 +889,7 @@ var File_api_endorsementpb_endorsement_proto protoreflect.FileDescriptor
 
 const file_api_endorsementpb_endorsement_proto_rawDesc = "" +
 	"\n" +
-	"#api/endorsementpb/endorsement.proto\x12\rendorsementpb\"\xaf\x01\n" +
+	"#api/endorsementpb/endorsement.proto\x12\rendorsementpb\"\xd2\x01\n" +
 	"\x0eExecuteRequest\x12\x1f\n" +
 	"\vethereum_tx\x18\x01 \x01(\fR\n" +
 	"ethereumTx\x12#\n" +
@@ -842,7 +897,8 @@ const file_api_endorsementpb_endorsement_proto_rawDesc = "" +
 	"\n" +
 	"invocation\x18\x03 \x01(\v2\x19.endorsementpb.InvocationR\n" +
 	"invocation\x12\x1c\n" +
-	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\"\x89\x01\n" +
+	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\x12!\n" +
+	"\fblock_number\x18\x05 \x01(\x04R\vblockNumber\"\x89\x01\n" +
 	"\n" +
 	"Invocation\x12\x13\n" +
 	"\x05tx_id\x18\x01 \x01(\tR\x04txId\x12\x12\n" +
@@ -857,16 +913,17 @@ const file_api_endorsementpb_endorsement_proto_rawDesc = "" +
 	"\apayload\x18\x05 \x01(\fR\apayload\x12\x1f\n" +
 	"\vendorser_id\x18\x06 \x01(\fR\n" +
 	"endorserId\x12\x1c\n" +
-	"\tsignature\x18\a \x01(\fR\tsignature\"\xc3\x01\n" +
+	"\tsignature\x18\a \x01(\fR\tsignature\"\xd4\x01\n" +
 	"\vCallRequest\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\fR\x04from\x12\x0e\n" +
 	"\x02to\x18\x02 \x01(\fR\x02to\x12\x10\n" +
 	"\x03gas\x18\x03 \x01(\x04R\x03gas\x12\x1b\n" +
 	"\tgas_price\x18\x04 \x01(\fR\bgasPrice\x12\x14\n" +
 	"\x05value\x18\x05 \x01(\fR\x05value\x12\x12\n" +
-	"\x04data\x18\x06 \x01(\fR\x04data\x12&\n" +
-	"\fblock_number\x18\a \x01(\x04H\x00R\vblockNumber\x88\x01\x01B\x0f\n" +
-	"\r_block_number\"\x83\x01\n" +
+	"\x04data\x18\x06 \x01(\fR\x04data\x12#\n" +
+	"\fblock_number\x18\a \x01(\x04H\x00R\vblockNumber\x12\x1a\n" +
+	"\apending\x18\b \x01(\bH\x00R\apendingB\a\n" +
+	"\x05block\"\x83\x01\n" +
 	"\fCallResponse\x12\x1f\n" +
 	"\vreturn_data\x18\x01 \x01(\fR\n" +
 	"returnData\x12\x16\n" +
@@ -961,7 +1018,10 @@ func file_api_endorsementpb_endorsement_proto_init() {
 	if File_api_endorsementpb_endorsement_proto != nil {
 		return
 	}
-	file_api_endorsementpb_endorsement_proto_msgTypes[3].OneofWrappers = []any{}
+	file_api_endorsementpb_endorsement_proto_msgTypes[3].OneofWrappers = []any{
+		(*CallRequest_BlockNumber)(nil),
+		(*CallRequest_Pending)(nil),
+	}
 	file_api_endorsementpb_endorsement_proto_msgTypes[5].OneofWrappers = []any{}
 	file_api_endorsementpb_endorsement_proto_msgTypes[7].OneofWrappers = []any{}
 	file_api_endorsementpb_endorsement_proto_msgTypes[9].OneofWrappers = []any{}

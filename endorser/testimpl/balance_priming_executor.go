@@ -8,6 +8,7 @@ package testimpl
 
 import (
 	"context"
+	"math/big"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -17,7 +18,6 @@ import (
 	"github.com/hyperledger/fabric-x-evm/endorser/execution"
 	"github.com/hyperledger/fabric-x-sdk/blocks"
 	"github.com/hyperledger/fabric-x-sdk/endorsement"
-	"github.com/hyperledger/fabric-x-sdk/state"
 )
 
 // BalancePrimingConfig configures automatic ERC-20 balance priming.
@@ -54,7 +54,7 @@ type BalancePrimingExecutor struct {
 func NewBalancePrimingExecutor(
 	ctx context.Context,
 	namespace string,
-	kvs state.Snapshotter,
+	kvs execution.Store,
 	evmConfig execution.EVMConfig,
 	monotonicVersions bool,
 	balancePriming *BalancePrimingConfig,
@@ -82,7 +82,12 @@ func NewBalancePrimingExecutor(
 		)
 	}
 
-	executor, err := execution.NewExecutor(finalStateDB, reader, nil, uint64(1_700_000_000), evmConfig)
+	height, err := execution.SnapshotHeight(ctx, kvs, reader)
+	if err != nil {
+		reader.Close()
+		return nil, err
+	}
+	executor, err := execution.NewExecutor(finalStateDB, reader, new(big.Int).SetUint64(height), uint64(1_700_000_000), evmConfig)
 	if err != nil {
 		reader.Close()
 		return nil, err

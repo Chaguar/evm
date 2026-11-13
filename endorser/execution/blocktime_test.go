@@ -85,7 +85,7 @@ func TestCall_UsesWallClockBlockTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
-	ex, err := eng.NewTxExecutor(t.Context(), nil, before)
+	ex, err := eng.NewTxExecutor(t.Context(), nil, nil, before)
 	if err != nil {
 		t.Fatal(err)
 	}
