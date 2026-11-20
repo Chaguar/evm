@@ -100,6 +100,10 @@ func (c *Chain) Handle(ctx context.Context, b blocks.Block) error {
 	// DepGraphQueue still sees every outcome and can retry a conflict or release
 	// the graph node of a final one.
 	ebl.Transactions = onlyApplied(ebl.Transactions, b.Number, c.live.Load())
+	// ConvertToDomain numbered over every EVM tx, including ones we just
+	// dropped. Renumber so stored receipts stay dense (0..n-1) over what
+	// eth_getBlock* actually returns after MVCC conflicts are held back.
+	densifyStoredTxIndexes(ebl.Transactions)
 
 	parent, err := c.parentHash(ctx, b.Number)
 	if err != nil {
@@ -298,6 +302,21 @@ func logRejected(tx domain.Transaction, blockNum uint64, live bool) {
 		hash, blockNum, tx.FabricTxStatus, tx.FabricRawCode, tx.FabricReason,
 		common.BytesToAddress(tx.FromAddress).Hex(), nonce, tx.FabricTxID,
 		nonce, defaultParkedTTL)
+}
+
+// densifyStoredTxIndexes rewrites TxIndex (and matching log TxIndex / LogIndex)
+// over the transactions that will be inserted. Call after onlyApplied.
+func densifyStoredTxIndexes(txs []domain.Transaction) {
+	logIndex := int64(0)
+	for i := range txs {
+		txIndex := int64(i)
+		txs[i].TxIndex = txIndex
+		for j := range txs[i].Logs {
+			txs[i].Logs[j].TxIndex = txIndex
+			txs[i].Logs[j].LogIndex = logIndex
+			logIndex++
+		}
+	}
 }
 
 // parentHash is the hash of block number-1 as the store holds it, or the zero
