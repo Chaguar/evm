@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -118,15 +119,13 @@ type txEndorser interface {
 // pipeline (STEP 5), so the timestamp can be propagated lock-free through the
 // endorsed channel all the way to batchLoop.
 //
-// retry marks a transaction adopted after an MVCC conflict, which enters here
-// rather than on the ready list because the queue has no node for it. Its per-tx
-// metrics timestamps restart on the endorse worker, not at admit time: the
-// conflicting block only reaches ObserveTxComplete — which deletes them — once
-// every handler has returned, which is after Handle admitted it.
+// Enqueue is the only way in, so every transaction here is starting for the
+// first time. A retry never passes through: it keeps its entry and its graph
+// node and goes straight back onto the ready list (see retry), which is also
+// what restarts its metrics window, via Dequeue.
 type admittedTx struct {
 	tx         *types.Transaction
 	enqueuedAt time.Time
-	retry      bool
 }
 
 // endorsedTx carries a transaction's proto payload together with the timestamp
@@ -207,6 +206,12 @@ type DepGraphQueue struct {
 	ready   []*types.Transaction
 	tracked map[common.Hash]*trackedTx
 	done    bool
+
+	// live is false until GoLive, which Gateway.Start calls and App.Run reaches
+	// only after WaitUntilSynced. So a block handled while it is false is one
+	// this process is catching up on, carrying transactions it never accepted,
+	// and an untracked conflict there is not a transaction anyone lost.
+	live atomic.Bool
 
 	// commitSeq counts the blocks Handle has seen. lastWrite maps each key a
 	// tracked transaction wrote in the last reuseWindow blocks to the commitSeq
@@ -294,6 +299,16 @@ func NewDepGraphQueue(cfg *config.DepGraphQueue) *DepGraphQueue {
 	return q
 }
 
+// GoLive marks the queue as serving client traffic. Gateway.Start calls it,
+// which App.Run reaches only after WaitUntilSynced, so until then an untracked
+// conflict belongs to a block this process is replaying rather than to a
+// transaction it submitted and lost.
+//
+// A queue driven without a gateway -- in tests, or by a caller that never starts
+// the worker pool -- stays not-live, which is the right default: with no client
+// behind it, no client can have lost anything.
+func (q *DepGraphQueue) GoLive() { q.live.Store(true) }
+
 // Bind supplies the endorsement client and starts the goroutines that use it.
 // It is separate from the constructor because BuildGateway only creates the
 // client after the queue.
@@ -332,7 +347,7 @@ func (q *DepGraphQueue) Enqueue(tx *types.Transaction) error {
 
 	// STEP 5: tx lands in the admitted channel – stamp the ingress time on the
 	// admittedTx so it flows lock-free to batchLoop without ever re-reading q.tracked.
-	if !q.admit(tx, &trackedTx{tx: tx}, false) {
+	if !q.admit(tx, &trackedTx{tx: tx}) {
 		// Blocking is not an option: the nonce gate holds its own lock while
 		// calling us. The caller reports it, and the client can retry.
 		msg := fmt.Sprintf("DepGraphQueue.Enqueue() tx %s rejected: admitted channel full", hash.Hex())
@@ -344,16 +359,14 @@ func (q *DepGraphQueue) Enqueue(tx *types.Transaction) error {
 }
 
 // admit starts a transaction down the pipeline: tracked under t, then handed to
-// the endorse workers — the same two steps whether the queue is seeing it for the
-// first time (Enqueue) or re-admitting one whose entry was lost (adopt). retry
-// asks the worker to restart the per-tx metrics window that a previous attempt's
-// ObserveTxComplete consumed.
+// the endorse workers. Enqueue is its only caller, so every transaction it
+// admits is starting for the first time; a retry keeps its entry and its node
+// and goes back onto the ready list instead.
 //
-// It never blocks, and reports whether the channel had room: neither caller can
-// wait on a channel it is not draining, Enqueue holding the nonce gate's lock
-// and adopt running on the block-handler goroutine. Both surface a refusal, but
-// only Enqueue can tell the client (domain.ErrQueueFull); adopt's transaction
-// has no caller left, so it can only log and debug-panic.
+// It never blocks, and reports whether the channel had room: Enqueue holds the
+// nonce gate's write lock while calling, so it cannot wait on a channel it is
+// not draining. A refusal becomes domain.ErrQueueFull, which the client can act
+// on by resubmitting.
 //
 // Tracking before the hand-off is safe only because the caller holds q.mu: an
 // endorse worker can pick the transaction up the moment it is sent, and
@@ -366,13 +379,13 @@ func (q *DepGraphQueue) Enqueue(tx *types.Transaction) error {
 // count against InFlight, with nothing ever going to execute it.
 //
 // Caller must hold q.mu.
-func (q *DepGraphQueue) admit(tx *types.Transaction, t *trackedTx, retry bool) bool {
+func (q *DepGraphQueue) admit(tx *types.Transaction, t *trackedTx) bool {
 	hash := tx.Hash()
 	q.tracked[hash] = t
 
 	metrics.Default().SetQueue(metrics.QueueDepgraphAdmitted, len(q.admitted))
 	select {
-	case q.admitted <- admittedTx{tx: tx, enqueuedAt: time.Now(), retry: retry}:
+	case q.admitted <- admittedTx{tx: tx, enqueuedAt: time.Now()}:
 		return true
 	default:
 		delete(q.tracked, hash)
@@ -392,12 +405,6 @@ func (q *DepGraphQueue) endorseLoop() {
 				return
 			}
 			metrics.Default().SetQueue(metrics.QueueDepgraphAdmitted, len(q.admitted))
-			if atx.retry {
-				// Restart the per-tx latency window: the attempt that conflicted
-				// has already been through ObserveTxComplete, which consumed the
-				// timestamps this transaction started with.
-				metrics.Default().TrackTxStart(atx.tx.Hash())
-			}
 			q.submitToManager(atx)
 		}
 	}
@@ -706,10 +713,14 @@ func (q *DepGraphQueue) Handle(_ context.Context, block *domain.Block) error {
 }
 
 // txOutcome is one transaction's fate in a committed block, as Handle reads it
-// off the block before taking the lock. tx is the decoded Ethereum transaction,
-// needed to retry one this queue has no record of, and is nil if the raw bytes
-// would not decode. from comes off the block rather than a signer recovery, so
-// giveUp can report it even then.
+// off the block before taking the lock.
+//
+// tx is the decoded Ethereum transaction and is nil if the raw bytes would not
+// decode. Nothing schedules work from it: it is kept so that
+// reportUntrackedConflict can name the nonce the client has to resubmit, which
+// is the only actionable fact about a transaction the queue has no entry for.
+// from comes off the block rather than a signer recovery, so it is reportable
+// even when tx is nil.
 type txOutcome struct {
 	hash       common.Hash
 	conflicted bool
@@ -751,8 +762,14 @@ func (q *DepGraphQueue) untrackOrRetry(
 			// Shutting down; starting an attempt nothing will finish is pointless.
 		case q.tracked[o.hash] == nil:
 			// Conflicted with no entry behind it (a nil value is a missing key),
-			// so there is nothing to retry from and adopt builds one.
-			pending, err = q.adopt(o)
+			// so there is nothing to retry from: the entry is what would carry a
+			// retry across attempts. Final, therefore, and reported rather than
+			// rescheduled -- see reportUntrackedConflict for why rebuilding an
+			// entry here was worse than losing the transaction.
+			//
+			// The case itself must stay even though it schedules nothing: every
+			// arm below dereferences this same map value, retry included.
+			err = q.reportUntrackedConflict(o, blockNum)
 		default:
 			// Conflicted and tracked: another attempt if the budget allows.
 			pending = q.retry(o.hash)
@@ -875,59 +892,93 @@ func (q *DepGraphQueue) giveUp(o txOutcome, blockNum uint64) error {
 	return err
 }
 
-// adopt takes on an MVCC-conflicted transaction this queue has no entry for,
-// giving it one and submitting it for another attempt. Called only for a
-// conflict: that is the one outcome a missing entry has to be rebuilt for.
+// reportUntrackedConflict records an MVCC conflict that arrived for a
+// transaction this queue has no entry for. It schedules nothing: the caller
+// untracks the hash, which is a no-op, and the transaction is final.
 //
-// Under the single-gateway assumption this queue sees every transaction in the
-// namespace, so an untracked one means the entry is gone rather than never
-// there: the process restarted mid-flight, or Complete already took it after an
-// ambiguous submit failure. (A test RPC's direct write also arrives this way.)
+// This used to manufacture an entry and submit the transaction again. That was
+// wrong on three counts, and the third is the one that mattered.
 //
-// A conflict in that state is what the retry exists for. The pre-crash attempt
-// collided with an in-flight write the restarted queue could not know about, so
-// it gets an entry and the full budget; dropping it would be the worst outcome
-// available, since the nonce was not consumed and the sender's later
-// transactions are stuck behind the gap.
+// It was not durability. A crash loses transactions parked in the nonce gate,
+// sitting in the admitted channel, mid-endorsement, and waiting on the ready
+// list; of the ones already submitted, those that commit are served by
+// Chain.Handle storing their receipt without the queue's help. Re-submitting
+// only the subset that came back MVCC-conflicted covered one window out of six
+// while the other five stayed silent -- and shutdown abandons every one of them
+// on an ordinary deploy without even counting them, so "a restart loses
+// in-flight work and the client resubmits" was already this system's policy
+// everywhere except here.
 //
-// Unlike a tracked retry it has no node, so the manager has never heard of it
-// and it goes back through the admitted channel rather than onto the ready list.
-// It reports whether another attempt is pending, with the error the caller
-// should debug-panic on — nil unless a transaction that should have been adopted
-// could not be.
+// It submitted a transaction on nobody's behalf. There was no RPC caller to
+// report a failure to and no nonce-gate entry, which is why both of its failure
+// paths had to debug-panic: there was no one left to tell. Under a second writer
+// on the namespace -- the violation giveUp names -- it went further and
+// re-signed another gateway's client's transaction under this gateway's
+// identity.
 //
-// Caller must hold q.mu.
-func (q *DepGraphQueue) adopt(o txOutcome) (bool, error) {
-	if o.tx == nil {
-		// Without the raw bytes there is nothing to execute: the transaction
-		// cannot be reconstructed from a hash alone.
-		err := fmt.Errorf(
-			"[MVCC-ORPHAN] tx %s conflicted, is not tracked, and its raw bytes would not decode, "+
-				"so it cannot be executed again; the client must resubmit",
-			o.hash.Hex())
-		depGraphLogger.Error(err)
-		return false, err
+// And it could commit a transaction the client had abandoned. A gateway whose
+// block store is empty resumes at block 0 (see storage.Store.Init;
+// EnsureGenesisBlock is wired only into the testnode), so a fresh deployment, a
+// lost volume or a wiped database replays the whole ledger through Handle. Every
+// historical conflict reached this branch. Most re-executions then failed the
+// EVM nonce check harmlessly, but one whose sender never reused that nonce --
+// exactly the population giveUp creates -- was still valid, and committed weeks
+// late on the day someone restarted the gateway on a clean volume.
+//
+// What the client sees instead is the Ethereum answer for a transaction that
+// never reached a block: no row is stored for an MVCC conflict, nothing tracks
+// the hash, so eth_getTransactionByHash and eth_getTransactionReceipt both
+// answer null. The nonce was never consumed, so resubmitting it is the recovery,
+// and it is the same resubmission the client would make against a node that
+// dropped the transaction from its pool.
+//
+// Once the queue is live it returns the error the caller should debug-panic on,
+// the way giveUp does, because at that point this is a state that should not
+// arise: every transaction in a block is one this gateway submitted, and this
+// one has no entry, so either the bookkeeping lost it -- Complete after an
+// ambiguous submit failure is the known route -- or something outside this
+// gateway is writing the namespace. Neither is a thing to carry on quietly from,
+// and the sibling case is already fatal, so treating this one as merely
+// loggable would be the inconsistency.
+//
+// Before it is live the same event is routine and the error is nil: those blocks
+// predate the process, nothing was lost, and a ledger with a long history would
+// otherwise take the gateway down on startup.
+//
+// Caller must hold q.mu; the caller panics once it is off the lock.
+func (q *DepGraphQueue) reportUntrackedConflict(o txOutcome, blockNum uint64) error {
+	if !q.live.Load() {
+		// Catch-up. Every transaction in these blocks predates this process, so
+		// there is no lost entry to report and no action for a client: the nonce
+		// advice below would name a nonce that was consumed long ago.
+		depGraphLogger.Debugf(
+			"DepGraphQueue.reportUntrackedConflict() tx %s conflicted in block %d, seen while "+
+				"catching up, so it is not this process's to retry", o.hash.Hex(), blockNum)
+		return nil
 	}
-	// retries starts at 1: the attempt that just conflicted was the first.
-	if !q.admit(o.tx, &trackedTx{tx: o.tx, retries: 1}, true) {
-		// Same condition Enqueue debug-panics on, but worse: Enqueue can at least
-		// tell its caller, while this transaction has no caller left to resubmit
-		// it. Blocking is no answer either, since this runs under q.mu, which the
-		// endorse workers draining the channel need. So say so loudly.
-		metrics.Default().ForgetTx(o.hash)
-		err := fmt.Errorf(
-			"[MVCC-ORPHAN] tx %s conflicted and is not tracked, but the admitted channel is full, "+
-				"so it cannot be executed again; the client must resubmit",
-			o.hash.Hex())
-		depGraphLogger.Error(err)
-		return false, err
+
+	metrics.Default().TxMVCCUntracked.Inc()
+	metrics.Default().ForgetTx(o.hash)
+
+	nonce := "unknown"
+	if o.tx != nil {
+		nonce = strconv.FormatUint(o.tx.Nonce(), 10)
 	}
-	metrics.Default().TxMVCCRetried.Inc()
-	depGraphLogger.Warnf(
-		"[MVCC-ADOPT] tx %s conflicted but was not tracked, most likely in flight across a restart; "+
-			"adopting it with a fresh entry and executing it again (attempt 2 of %d)",
-		o.hash.Hex(), q.maxMVCCRetries+1)
-	return true, nil
+	err := fmt.Errorf(
+		"[MVCC-UNTRACKED] tx %s conflicted in block %d but this queue has no entry for it, so "+
+			"there is nothing to retry from and it is final: from=%s nonce=%s\n"+
+			"  It applied no state and consumed no nonce, so it has no receipt and "+
+			"eth_getTransactionByHash answers null for it.\n"+
+			"  Action: the client must resubmit nonce %s, which is still its next one; this "+
+			"sender's later transactions stay parked behind that gap and are dropped %s after "+
+			"they were parked.\n"+
+			"  Likely causes: (1) the entry was lost while the transaction was in flight, for "+
+			"which Complete after an ambiguous submit failure is the known route; (2) a writer "+
+			"outside this gateway is submitting to the namespace, breaking the single-gateway "+
+			"assumption the dependency graph relies on",
+		o.hash.Hex(), blockNum, o.from.Hex(), nonce, nonce, defaultParkedTTL)
+	depGraphLogger.Error(err)
+	return err
 }
 
 // reuseWindow is how many blocks an endorsement can be reused across. One that
