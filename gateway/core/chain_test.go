@@ -453,11 +453,51 @@ func TestChain_Handle_MVCCConflictIsNotStored(t *testing.T) {
 
 // Every other failure is final, so its receipt is stored: the client is entitled
 // to learn that the transaction will never succeed.
-func TestChain_Handle_OtherFailuresAreStored(t *testing.T) {
+// The committer's raw code and its name reach the domain model. They matter
+// because blocks.Status collapses every code at or above 100 into
+// StatusMalformed, and a dropped transaction's log line is the only record the
+// gateway keeps of it — so without these it could not say which malformation
+// occurred.
+func TestConvertToDomain_CarriesRawCodeAndReason(t *testing.T) {
+	key := newKey(t)
+	ethb := marshaledEthTx(t, key, common.HexToAddress("0x2222222222222222222222222222222222222222"), big.NewInt(1))
+
+	btx := blocks.Transaction{
+		ID:        "tx-rejected",
+		EventName: co.ProposalTypeEVMTx,
+		InputArgs: [][]byte{ethb},
+		Payload:   succeededPayload(t),
+	}
+	// SetStatus is how both block paths record the verdict: the neutral status
+	// plus the ledger's own code and name.
+	btx.SetStatus(blocks.StatusMalformed, 109, "MALFORMED_BLIND_WRITES_NOT_ALLOWED")
+
+	ebl, err := ConvertToDomain(blocks.Block{Number: 1, Hash: make([]byte, 32), Transactions: []blocks.Transaction{btx}})
+	require.NoError(t, err)
+	require.Len(t, ebl.Transactions, 1)
+
+	got := ebl.Transactions[0]
+	assert.Equal(t, blocks.StatusMalformed, got.FabricTxStatus)
+	assert.Equal(t, int32(109), got.FabricRawCode)
+	assert.Equal(t, "MALFORMED_BLIND_WRITES_NOT_ALLOWED", got.FabricReason)
+}
+
+// No rejection of any kind is stored, so none of them can be served as a
+// receipt. A status-0 receipt asserts that the transaction ran and its nonce was
+// spent, and a rejection did neither.
+//
+// The table is every non-valid status rather than the three that used to be
+// stored, because the filter's job is to fail closed: a status the SDK gains
+// later must fail this test rather than quietly acquire a receipt.
+func TestChain_Handle_RejectionsAreNotStored(t *testing.T) {
 	for _, status := range []blocks.Status{
+		blocks.StatusUnknown,
 		blocks.StatusInvalidSignature,
-		blocks.StatusMalformed,
+		blocks.StatusMVCCConflict,
 		blocks.StatusDuplicateTxID,
+		blocks.StatusMalformed,
+		blocks.StatusUnrecognized,
+		blocks.StatusEndorsementPolicyFailure,
 	} {
 		t.Run(status.String(), func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "gateway.db")
@@ -481,9 +521,14 @@ func TestChain_Handle_OtherFailuresAreStored(t *testing.T) {
 
 			got, err := chain.Store.GetTransactionByHash(context.Background(), ethTxHash(t, ethb).Bytes())
 			require.NoError(t, err)
-			require.NotNil(t, got, "a final failure must be reported to the client")
-			assert.Equal(t, uint8(0), got.Status)
-			assert.Equal(t, status, got.FabricTxStatus)
+			require.Nil(t, got,
+				"a rejected transaction consumed no nonce, so it must not be servable as a receipt")
+
+			// The block itself is still stored even when every transaction in it was
+			// rejected, which is what keeps the synchronizer's resume point moving.
+			tip, err := chain.Store.BlockNumber(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, uint64(1), tip, "the block must be stored even with no transactions in it")
 		})
 	}
 }
