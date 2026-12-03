@@ -155,6 +155,12 @@ func (g *Gateway) Start(ctx context.Context) {
 	if gate, ok := g.nonceGate.(*nonceGate); ok {
 		gate.startReaper(ctx)
 	}
+	// App.Run reaches Start only after WaitUntilSynced, so this is the point at
+	// which a committed block stops being catch-up and starts being an outcome
+	// for a transaction this process submitted.
+	if dq, ok := g.TxQueue.(*DepGraphQueue); ok {
+		dq.GoLive()
+	}
 	for range g.workerCount {
 		g.wg.Add(1)
 		go g.worker(ctx)
