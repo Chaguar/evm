@@ -688,6 +688,7 @@ func (q *DepGraphQueue) Handle(_ context.Context, block *domain.Block) error {
 	}
 
 	outcomes := make([]txOutcome, 0, len(block.Transactions))
+	at := make(map[common.Hash]int, len(block.Transactions))
 	for _, tx := range block.Transactions {
 		// Counts attempts, not transactions: a retried one is counted again when
 		// its next attempt commits. Stats is a benchmarking aid (see its TODO),
@@ -696,14 +697,54 @@ func (q *DepGraphQueue) Handle(_ context.Context, block *domain.Block) error {
 		if tx.Status == 0 {
 			q.invalid++
 		}
-		outcomes = append(outcomes, txOutcome{
+		o := txOutcome{
 			hash: common.BytesToHash(tx.TxHash),
 			// Only an MVCC conflict is worth another attempt. A bad signature, a
 			// malformed envelope or a duplicate id would fail the same way again.
 			conflicted: tx.FabricTxStatus == blocks.StatusMVCCConflict,
 			tx:         tx.ToEthTx(),
 			from:       common.BytesToAddress(tx.FromAddress),
-		})
+		}
+
+		// One outcome per Ethereum transaction, however many Fabric attempts of it
+		// this block carries. Two are not meant to be in flight together --
+		// Enqueue refuses a hash it already tracks -- but a submission whose
+		// failure was ambiguous leaves one envelope on its way to a block while the
+		// client's resubmission creates a second (see BatchSubmitter, which
+		// Completes on an error that can mean "sent, not accepted"), and a writer
+		// outside this gateway can send one at any time.
+		//
+		// untrackOrRetry resolves a hash once, and collapsing here is what keeps
+		// that true at its only call site. Every arm of its switch reads and then
+		// deletes the same map entry, so a second outcome for a hash it has already
+		// finished finds none and is reported as an entry the bookkeeping lost,
+		// while a second outcome for one it has just retried deletes the entry and
+		// releases the node under an attempt now sitting on the ready list, which
+		// no worker can attribute to anything.
+		//
+		// A finished attempt wins over a conflicted one: it is the authoritative
+		// answer for the Ethereum transaction -- committed, or failed in a way no
+		// further attempt fixes -- so scheduling its conflicted sibling would
+		// re-execute and re-submit a transaction that is already decided.
+		if i, dup := at[o.hash]; dup {
+			if outcomes[i].conflicted && !o.conflicted {
+				outcomes[i] = o
+			}
+			kept := "finished"
+			if outcomes[i].conflicted {
+				kept = "conflicted"
+			}
+			depGraphLogger.Warnf(
+				"DepGraphQueue.Handle() block %d carries more than one attempt of tx %s, which is "+
+					"resolved once, as %s. Two attempts of one transaction are not meant to be in "+
+					"flight together: either an ambiguous submit failure untracked one while the "+
+					"client resubmitted it, or a writer outside this gateway is submitting to the "+
+					"namespace, breaking the single-gateway assumption the dependency graph relies on",
+				block.BlockNumber, o.hash.Hex(), kept)
+			continue
+		}
+		at[o.hash] = len(outcomes)
+		outcomes = append(outcomes, o)
 	}
 
 	// Each error is a state that should not arise: a conflict this queue can no
@@ -739,6 +780,14 @@ type txOutcome struct {
 // committed is the block as it arrived, which recordCommitted needs: it reads the
 // write sets of the entries this pass is about to forget, so it runs first and
 // under the same lock.
+//
+// outcomes carries at most one per hash, which Handle guarantees by collapsing
+// the rest. Every arm below reads and then deletes the same map entry, so a
+// second outcome for a hash already resolved in this pass would be judged
+// against an entry this loop has changed: see Handle for the two states that
+// produces. This function cannot defend itself against them, because which of
+// two outcomes is authoritative is not a question the order they arrive in
+// answers.
 //
 // It returns one error per state that should not have arisen, for the caller to
 // debug-panic on once it is off the lock. Takes q.mu itself.
@@ -821,9 +870,21 @@ func (q *DepGraphQueue) untrackOrRetry(
 // are what the graph is still protecting — the assumption ReusableEndorsement
 // documents: a key only a re-execution touches is neither protected nor recorded.
 //
-// No duplicate check is needed when appending: the conflicted attempt left the
-// ready list when Dequeue served it (see Dequeue). It does not untrack either,
-// so untrackOrRetry stays the only caller of untrack. Caller must hold q.mu.
+// Nothing guards the append against duplicates, and what that rests on is
+// narrower than it reads. The attempt that conflicted did leave the ready list
+// when Dequeue served it, and Handle collapses a block's repeated attempts of
+// one hash, so a block cannot append twice. But a second envelope for the same
+// transaction, conflicting in a *later* block, reaches here while the copy this
+// append added is still on the list: two live attempts of one transaction.
+//
+// Closing it needs the
+// entry to know that an attempt is already outstanding, which nothing records;
+// refusing here is not the fix, because false means "budget exhausted" and the
+// caller turns that straight into giveUp, which drops the transaction and
+// debug-panics.
+//
+// It does not untrack either, so untrackOrRetry stays the only caller of
+// untrack. Caller must hold q.mu.
 func (q *DepGraphQueue) retry(hash common.Hash) bool {
 	t := q.tracked[hash]
 	if t.retries >= q.maxMVCCRetries {
