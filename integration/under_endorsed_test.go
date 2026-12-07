@@ -9,11 +9,14 @@ package integration
 import (
 	"encoding/json"
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	"github.com/hyperledger/fabric-x-evm/common"
 	"github.com/hyperledger/fabric-x-evm/gateway/app"
 	"github.com/hyperledger/fabric-x-evm/gateway/config"
@@ -22,6 +25,7 @@ import (
 	"github.com/hyperledger/fabric-x-evm/integration/contracts"
 	"github.com/hyperledger/fabric-x-sdk/blocks"
 	"github.com/hyperledger/fabric-x-sdk/identity"
+	"go.uber.org/zap/zapcore"
 )
 
 // underEndorsedListen is its own port so this gateway cannot collide with the
@@ -89,28 +93,32 @@ func buildUnderEndorsedGatewayApp(t *testing.T) (*app.App, *params.ChainConfig) 
 	return application, common.BuildChainConfig(cfg.Network.ChainID)
 }
 
-// testUnderEndorsedTxReportedAsMined is the real-network counterpart to
-// TestRejectedTx_QueryRPCsReportItAsMined in gateway/core: it produces a
-// genuinely invalid transaction by endorsing it with one org where the namespace
-// policy demands two, lets the real committer refuse it, and then asks the
-// gateway what it thinks happened.
+// testUnderEndorsedTxStoresNoReceipt is the real-network counterpart to
+// TestRejectedTx_QueryRPCsReportNothing in gateway/core: it produces a genuinely
+// invalid transaction by endorsing it with one org where the namespace policy
+// demands two, lets the real committer refuse it, and then asks the gateway what
+// it thinks happened.
 //
 // The committer reports an endorsement-policy failure as
-// blocks.StatusInvalidSignature (the Fabric-X committer does not distinguish a
-// policy failure from a bad creator signature), which is not an MVCC conflict,
-// so Chain.Handle stores a row for it and every query RPC reports the
-// transaction as mined with a status-0 receipt — while the sender's nonce was
-// never consumed, because nonceGate.Observe advances only on a Fabric-valid
-// commit.
+// blocks.StatusInvalidSignature, the Fabric-X committer having no separate code
+// for a policy failure and a bad creator signature. That is not a valid commit,
+// so onlyApplied drops the row and every query RPC answers null -- which is the
+// truth, since the sender's nonce was never consumed: nonceGate.Observe advances
+// only on a Fabric-valid commit.
 //
 // What this test pins that the unit test cannot: that the committer really does
 // refuse a one-signature transaction under a two-signature policy, and really
-// does report it with a status the gateway treats as "final failure".
-func testUnderEndorsedTxReportedAsMined(t *testing.T) {
+// does report it with a status the gateway reads as a rejection rather than as a
+// transaction that ran and failed.
+func testUnderEndorsedTxStoresNoReceipt(t *testing.T) {
 	ctx := t.Context()
 
 	application, chainConfig := buildUnderEndorsedGatewayApp(t)
 	gw := application.Gateway()
+
+	// Before anything is submitted: the committer's verdict reaches this test only
+	// as a log line, the row being dropped by design. See rejectionLog.
+	rejections := captureRejections(t)
 
 	ethClient, err := NewEthClient(contracts.HelloMetaData, chainConfig)
 	if err != nil {
@@ -149,10 +157,23 @@ func testUnderEndorsedTxReportedAsMined(t *testing.T) {
 	}
 
 	if stored == nil {
-		t.Log("RESULT: the transaction resolved with no stored row, so eth_getTransactionByHash " +
-			"answers null — the required behaviour. Note this is also what a transaction dropped " +
-			"BEFORE submission looks like, so a [REJECTED] line in the log above is what confirms " +
-			"the committer is the one that refused it")
+		// No row is half the result. The other half is that the committer is what
+		// refused it: a transaction dropped during endorsement or submission leaves
+		// the store looking identical, and would otherwise pass this test silently.
+		line, ok := rejections.forTx(tx.Hash().Hex())
+		if !ok {
+			t.Fatalf("inconclusive: tx %s resolved with no stored row, but the gateway logged no "+
+				"[REJECTED] line for it, so it never reached a block -- it was dropped on the way to "+
+				"the committer (endorsement or submission) and nothing can be concluded about what "+
+				"the committer does with a one-signature transaction", tx.Hash().Hex())
+		}
+		if want := "status=" + blocks.StatusInvalidSignature.String(); !strings.Contains(line, want) {
+			t.Errorf("tx %s was refused, but not the way this test arranges: want %q, got\n  %s",
+				tx.Hash().Hex(), want, line)
+		}
+		t.Logf("RESULT: the committer refused tx %s and the gateway stored no row for it, so "+
+			"eth_getTransactionByHash answers null — the required behaviour. The verdict:\n  %s",
+			tx.Hash().Hex(), line)
 	} else {
 		// onlyApplied must have dropped it: a stored row means a receipt is
 		// servable for a transaction that applied no state and spent no nonce.
@@ -191,16 +212,113 @@ func testUnderEndorsedTxReportedAsMined(t *testing.T) {
 			nonceBefore, nonceAfter)
 	}
 
-	// A resubmission at the same nonce must be accepted, since that is the only
-	// recovery available to the client — and nothing in the RPC surface tells it so.
+	// The recovery itself, which is the half the nonce check above cannot reach.
+	// txForDeploy takes its nonce from the gateway, so asserting that the
+	// resubmission offers nonce N only restates what NonceAt just said; the claim
+	// worth testing is that the gateway then *admits* it. A published status-0
+	// receipt is what would have broken this: the gate would hold nonce N spent and
+	// answer nonce-too-low to the one transaction the client can still send.
+	//
+	// Identical bytes, therefore an identical Ethereum hash: same nonce, same
+	// calldata, same gas, and go-ethereum signs deterministically. That is what a
+	// real client resubmits, and nothing may stand in its way -- the gateway's only
+	// duplicate check is for a transaction still in flight, and the Fabric
+	// transaction id is drawn fresh at endorsement, so neither the gateway nor the
+	// committer sees this as a repeat.
 	resubmit, _, err := ethClient.txForDeploy(ctx, gw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resubmit.Nonce() != tx.Nonce() {
-		t.Errorf("resubmission nonce = %d, want %d (the rejected transaction's nonce is still free)",
+		t.Fatalf("resubmission nonce = %d, want %d: the gateway is no longer offering the rejected "+
+			"transaction's nonce, so what follows would not be testing the recovery",
 			resubmit.Nonce(), tx.Nonce())
 	}
+	if err := ec.SendTransaction(ctx, resubmit); err != nil {
+		t.Fatalf("the gateway refused the resubmission of nonce %d: %v\n"+
+			"  This is the recovery a rejected transaction leaves the client, and the only one: "+
+			"the RPC surface answers null and says nothing about why",
+			resubmit.Nonce(), err)
+	}
+	t.Logf("RESULT: the gateway admitted the resubmission of nonce %d (tx %s)",
+		resubmit.Nonce(), resubmit.Hash().Hex())
+
+	// Admitted is the assertion; what the committer then does with it is not, since
+	// this gateway is still the under-endorsed one and the policy will refuse it
+	// again for the same reason. Waiting for that verdict leaves nothing in flight
+	// at teardown, and pins that a second rejection at the same nonce changes
+	// neither answer: still no row, still the sender's next nonce.
+	if stored, resolved := waitForResolvedTx(t, gw, resubmit.Hash(), 15*time.Second); resolved {
+		if stored != nil {
+			t.Errorf("REGRESSION: a row was stored for the resubmission the ledger also refused "+
+				"(fabric status %s)", stored.FabricTxStatus)
+		}
+		nonceFinal, err := gw.NonceAt(ctx, sender, nil)
+		if err != nil {
+			t.Fatalf("NonceAt after the resubmission: %v", err)
+		}
+		if nonceFinal != nonceBefore {
+			t.Errorf("nonce moved from %d to %d after a second rejection at the same nonce",
+				nonceBefore, nonceFinal)
+		}
+	} else {
+		t.Logf("the resubmission was still pending after 15s; it was admitted, which is what this " +
+			"test asserts, so its verdict is not required")
+	}
+}
+
+// rejectionLog captures the gateway's [REJECTED] lines for the duration of a
+// test.
+//
+// It is needed because the gateway deliberately keeps no other record of a
+// transaction the ledger refused: the row is dropped, so the store cannot tell a
+// transaction the committer refused from one that never reached the committer at
+// all. Both answer null. An endorsement failure or a submission failure drops the
+// transaction just as silently -- and this test runs a gateway that is
+// misconfigured on purpose, which is exactly the setup in which the submission
+// path is most likely to break -- so "no row" on its own would let the test pass
+// while testing nothing.
+//
+// Entries arrive on the synchronizer's goroutine while the test reads them,
+// hence the lock. [REJECTED-DUPLICATE] and [REJECTED-NO-STATUS] do not match the
+// filter, which is the point: only a final rejection is evidence here.
+type rejectionLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+// captureRejections starts capturing before the caller submits anything, and
+// stops at the end of the test. The level needs no raising: a live gateway logs
+// [REJECTED] at Error.
+func captureRejections(t *testing.T) *rejectionLog {
+	t.Helper()
+	r := &rejectionLog{}
+	flogging.SetObserver(r)
+	t.Cleanup(func() { flogging.SetObserver(nil) })
+	return r
+}
+
+func (r *rejectionLog) Check(e zapcore.Entry, _ *zapcore.CheckedEntry) {
+	if !strings.Contains(e.Message, "[REJECTED]") {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lines = append(r.lines, e.Message)
+}
+
+func (r *rejectionLog) WriteEntry(zapcore.Entry, []zapcore.Field) {}
+
+// forTx returns the captured [REJECTED] line naming hash, if there is one.
+func (r *rejectionLog) forTx(hash string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, l := range r.lines {
+		if strings.Contains(l, hash) {
+			return l, true
+		}
+	}
+	return "", false
 }
 
 // waitForResolvedTx waits until the gateway has stopped calling hash pending,

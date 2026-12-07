@@ -9,9 +9,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/big"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum"
@@ -21,6 +23,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/eth/filters"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	"github.com/hyperledger/fabric-x-evm/api/endorsementpb"
 	co "github.com/hyperledger/fabric-x-evm/common"
 	gwapi "github.com/hyperledger/fabric-x-evm/gateway/api"
@@ -28,6 +31,7 @@ import (
 	"github.com/hyperledger/fabric-x-sdk/blocks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
 )
 
 // These two tests cover a transaction the committer REJECTED for a reason other
@@ -282,9 +286,12 @@ func TestRejectedTx_QueryRPCsReportNothing(t *testing.T) {
 		"the rejected transaction's nonce is still the sender's next one")
 }
 
-// The gateway's own nonce gate disagrees with the receipt it published: a
-// rejected transaction leaves its nonce available, so the sender must resubmit at
-// exactly the nonce the receipt reported as failed.
+// The nonce half of the contract, which is what makes answering null correct
+// rather than merely convenient: a rejected transaction leaves its nonce
+// available, and the gate is the gateway's own record of that. Nothing may now
+// contradict it -- with no row stored, no receipt claims the nonce was spent --
+// so this pins the gate's side and the query RPCs above pin the other, and the
+// two cannot drift apart again.
 func TestRejectedTx_NonceIsNotConsumed(t *testing.T) {
 	ctx := context.Background()
 	key := newKey(t)
@@ -319,22 +326,169 @@ func TestRejectedTx_NonceIsNotConsumed(t *testing.T) {
 	gate, q := newTestGate(newStubState())
 	gate.Observe(domainBlock.Transactions)
 
-	// The rejected nonce is still the sender's next: resubmitting it is admitted
-	// straight through, which is the recovery the client is never told to perform.
+	// The rejected nonce is still the sender's next, so the resubmission a null
+	// answer invites is admitted straight through -- the recovery works.
 	require.NoError(t, gate.Admit(ctx, newValidTx(t, key, validTxOpts{nonce: nonceRejected})))
 	assert.Equal(t, []uint64{nonceRejected}, q.nonces(),
-		"the gate still expects the nonce whose receipt said it was spent")
+		"the gate still expects the nonce the rejected transaction did not spend")
 
 	// Whereas the reverted transaction really did spend its nonce, so resubmitting
-	// that one is refused -- the behaviour the rejected transaction's receipt
-	// wrongly implies.
+	// that one is refused. That is the distinction a status-0 receipt cannot draw,
+	// since it means "ran and failed" for both, and the reason a rejection must not
+	// be given one.
 	err = gate.Admit(ctx, newValidTx(t, key, validTxOpts{nonce: nonceReverted}))
 	require.ErrorIs(t, err, ethcore.ErrNonceTooLow)
 
-	// And the consequence of believing the receipt: a client that advances to the
-	// next nonce parks behind a gap that nothing will fill.
+	// And what a receipt would have cost: a client sent on to the next nonce parks
+	// behind a gap that nothing will fill. Still worth pinning, because it is the
+	// damage the dropped row avoids rather than anything the gateway now reports.
 	require.NoError(t, gate.Admit(ctx, newValidTx(t, key, validTxOpts{nonce: nonceRejected + 1})))
 	assert.Equal(t, []uint64{nonceRejected}, q.nonces(),
 		"the follow-on transaction is parked, not enqueued, and the reaper drops it after "+
 			defaultParkedTTL.String())
+}
+
+// ---- how a rejection is reported ----
+
+// capturedLog is one line logRejected produced, as the observer saw it. The
+// level is captured because it is half the message: it is what tells an operator
+// whether the line calls for action.
+type capturedLog struct {
+	level zapcore.Level
+	msg   string
+}
+
+// observeCoreLogs captures everything gateway.core logs for the duration of the
+// test, at Debug and above. Both parts are needed: SetObserver sees an entry only
+// if the global level enabler already admits it, so without ActivateSpec a Debug
+// line is dropped before any observer runs -- and a Debug line is exactly what
+// one of the cases below asserts.
+func observeCoreLogs(t *testing.T) *capturedLogs {
+	t.Helper()
+	spec := flogging.LoggerLevel("gateway.core")
+	flogging.ActivateSpec("gateway.core=debug")
+	var got capturedLogs
+	flogging.SetObserver(logObserver{&got})
+	t.Cleanup(func() {
+		flogging.SetObserver(nil)
+		flogging.ActivateSpec("gateway.core=" + spec)
+	})
+	return &got
+}
+
+// capturedLogs is every line one test captured, in order.
+type capturedLogs []capturedLog
+
+type logObserver struct{ into *capturedLogs }
+
+func (o logObserver) Check(e zapcore.Entry, _ *zapcore.CheckedEntry) {
+	*o.into = append(*o.into, capturedLog{level: e.Level, msg: e.Message})
+}
+func (logObserver) WriteEntry(zapcore.Entry, []zapcore.Field) {}
+
+// find returns the single captured line containing tag, failing if there is not
+// exactly one: two would mean a rejection was reported twice, and none that the
+// case this test is about took a different branch than it claims.
+func (o *capturedLogs) find(t *testing.T, tag string) capturedLog {
+	t.Helper()
+	var hits []capturedLog
+	for _, l := range *o {
+		if strings.Contains(l.msg, tag) {
+			hits = append(hits, l)
+		}
+	}
+	require.Len(t, hits, 1, "expected exactly one %s line, captured: %v", tag, *o)
+	return hits[0]
+}
+
+// The level and the tag are the contract, not decoration. An MVCC conflict is a
+// routine cost of execute-order-commit that the gateway itself resolves, so it
+// must not be reported with the tag and level reserved for a verdict a client has
+// to act on -- and under load there are a lot of them, so an Error line for each
+// would bury the rejections that do need acting on.
+func TestLogRejected_ConflictAndFinalRejectionDiffer(t *testing.T) {
+	key := newKey(t)
+	build := func(nonce uint64, status blocks.Status) domain.Transaction {
+		t.Helper()
+		tx := newValidTx(t, key, validTxOpts{nonce: nonce})
+		raw, err := tx.MarshalBinary()
+		require.NoError(t, err)
+		btx := blocks.Transaction{
+			// Deliberately unrelated to the Ethereum hash. The real Fabric id is
+			// ComputeTxID(nonce, creator) over a random nonce drawn per endorsement,
+			// so reusing the hash here would make the log lines read as though the
+			// two were the same identifier -- and the duplicate case below turns on
+			// their being different.
+			ID:        fmt.Sprintf("fabric-tx-%02d", nonce),
+			Number:    int64(nonce),
+			EventName: co.ProposalTypeEVMTx,
+			InputArgs: [][]byte{raw},
+			Payload:   succeededPayload(t),
+		}
+		btx.SetStatus(status, int32(status), status.String())
+		ebl, err := ConvertToDomain(blocks.Block{
+			Number: 7, Hash: common.HexToHash("0xb10c").Bytes(),
+			Transactions: []blocks.Transaction{btx},
+		})
+		require.NoError(t, err)
+		return ebl.Transactions[0]
+	}
+
+	t.Run("live", func(t *testing.T) {
+		logs := observeCoreLogs(t)
+		kept := onlyApplied([]domain.Transaction{
+			build(0, blocks.StatusCommitted),
+			build(1, blocks.StatusMVCCConflict),
+			build(2, blocks.StatusInvalidSignature),
+		}, 7, true)
+		require.Len(t, kept, 1, "only the applied transaction is kept")
+
+		// The conflict: a warning, and no instruction to the sender, because the
+		// gateway is about to execute it again.
+		conflict := logs.find(t, "[CONFLICT]")
+		assert.Equal(t, zapcore.WarnLevel, conflict.level)
+		assert.NotContains(t, conflict.msg, "must resubmit",
+			"the retry is the gateway's; telling the sender to resubmit would have it race that retry")
+
+		// The final rejection: an error, with the one recovery available.
+		rejected := logs.find(t, "[REJECTED]")
+		assert.Equal(t, zapcore.ErrorLevel, rejected.level)
+		assert.Contains(t, rejected.msg, "must resubmit nonce 2")
+	})
+
+	// A duplicate's own status describes the second submission, not the
+	// transaction: the first instance's verdict is the one that stands, and since
+	// the committer records a status for every outcome but this one, that verdict
+	// may equally be a commit or an abort. So the line must not claim the nonce is
+	// free or that the hash answers null -- if the first instance committed, the
+	// nonce is spent and a receipt is stored under this very hash.
+	t.Run("duplicate names the first instance, not this one", func(t *testing.T) {
+		logs := observeCoreLogs(t)
+		onlyApplied([]domain.Transaction{build(3, blocks.StatusDuplicateTxID)}, 7, true)
+
+		dup := logs.find(t, "[REJECTED-DUPLICATE]")
+		assert.Equal(t, zapcore.ErrorLevel, dup.level)
+		assert.NotContains(t, dup.msg, "must resubmit nonce",
+			"whether nonce 3 is free depends on the first instance, so this line must not prescribe")
+		assert.NotContains(t, dup.msg, "consumed no nonce",
+			"the first instance may well have consumed it")
+
+		// And it is not also reported as a plain rejection: one transaction, one line.
+		for _, l := range *logs {
+			assert.NotContains(t, l.msg, "[REJECTED] ")
+		}
+	})
+
+	t.Run("replaying history", func(t *testing.T) {
+		logs := observeCoreLogs(t)
+		onlyApplied([]domain.Transaction{
+			build(1, blocks.StatusMVCCConflict),
+			build(2, blocks.StatusInvalidSignature),
+		}, 7, false)
+
+		// Still recorded, since a rejection in history is worth tracing, but not at
+		// a level that asks anyone to act: the sender is long gone.
+		assert.Equal(t, zapcore.DebugLevel, logs.find(t, "[CONFLICT]").level)
+		assert.Equal(t, zapcore.DebugLevel, logs.find(t, "[REJECTED]").level)
+	})
 }
