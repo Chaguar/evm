@@ -166,17 +166,18 @@ type testRPCDeps struct {
 	// accountsPath is the file the server-side signing keys are loaded from.
 	accountsPath string
 
-	// cutter is the in-process network: it cuts empty blocks for hardhat_mine /
-	// evm_mine. Required; buildApp rejects a nil cutter.
-	cutter testimpl.BlockCutter
+	// network is the in-process network: it cuts empty blocks for hardhat_mine /
+	// evm_mine and rewinds with the endorser state on evm_revert. Required;
+	// buildApp rejects a nil network.
+	network testimpl.TestNetwork
 }
 
 // buildApp wires up the gateway from a pre-built local endorser and pre-built remote
 // endorsers. extraHandlers are prepended to the synchronizer handler list, ahead of
 // chain/gateway. test enables the test RPC surface; pass nil in production.
 func buildApp(ctx context.Context, cfg config.Config, gwSigner sdk.Signer, logger sdk.Logger, local eapi.Service, remotes []eapi.Service, test *testRPCDeps, extraHandlers ...blocks.BlockHandler) (*App, error) {
-	if test != nil && test.cutter == nil {
-		return nil, fmt.Errorf("test RPC enabled but no block cutter was supplied")
+	if test != nil && test.network == nil {
+		return nil, fmt.Errorf("test RPC enabled but no in-process network was supplied")
 	}
 
 	orderers := make([]network.OrdererConf, len(cfg.Gateway.Orderers))
@@ -289,8 +290,8 @@ func buildApp(ctx context.Context, cfg config.Config, gwSigner sdk.Signer, logge
 			return nil, fmt.Errorf("failed to create state primer: %w", err)
 		}
 
-		hardhat := testimpl.NewHardhatAPI(statePrimer, gateway, test.cutter)
-		rpcServer, err = testimpl.NewTestServer(gateway, testAccountMgr.Addresses, testAccountMgr.PrivateKeys, revertibleKVS, snapshotStore, gateway.TxQueue, testGate, hardhat, filterAPI, test.cutter)
+		hardhat := testimpl.NewHardhatAPI(statePrimer, gateway, test.network)
+		rpcServer, err = testimpl.NewTestServer(gateway, testAccountMgr.Addresses, testAccountMgr.PrivateKeys, revertibleKVS, snapshotStore, gateway.TxQueue, testGate, hardhat, filterAPI, test.network)
 		if err != nil {
 			filterAPI.Close()
 			return nil, err

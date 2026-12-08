@@ -31,6 +31,12 @@ type Revertible interface {
 // and switches its history from a wrapping ring buffer to an oldest-first list. It
 // can be rewound to any point in its bounded window; once the window is full the
 // oldest snapshot is forgotten, and reads or reverts to it return an error.
+//
+// Revert it only together with the ledger that validates its read sets, to the
+// same block (testimpl.EvmAPI.Revert does both). RevertToBlock rolls versions
+// back, so against a ledger that keeps them, every read of a reverted key is an
+// MVCC conflict. A real committer never rolls back; this store is for the
+// testnode only.
 type RevertibleLightKVS struct {
 	*LightKVS
 
