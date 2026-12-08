@@ -848,43 +848,47 @@ func (q *DepGraphQueue) untrackOrRetry(
 	return errs
 }
 
-// retry puts a tracked transaction that conflicted back up for another attempt,
-// reporting whether it had the budget for one. Only a conflict reaches it, and
-// only while the queue is running.
+// retry schedules another execution attempt for a transaction that an MVCC
+// conflict sent back, and reports whether the retry budget allowed one. Only a
+// conflict reaches it, and only while the queue is running. Caller must hold
+// q.mu.
 //
-// It goes straight back on the ready list and keeps the node it already has.
-// Both halves matter:
+// The transaction goes straight back onto the ready list and keeps the
+// dependency-graph node it already has. Both choices are deliberate, because
+// both of the obvious alternatives are wrong.
 //
-//   - The node is what holds the transaction's dependents. Feeding it back would
-//     run freeDependents and release everything queued behind this key, but the
-//     transaction has not written yet — that is what the conflict means — so a
-//     dependent endorsed now would read state missing this write and conflict in
-//     turn. The node goes back only at a final outcome, via untrack.
+// The node stays because it is what holds this transaction's dependents back.
+// Handing it to the manager, as untrack does at a final outcome, would release
+// everything queued behind this transaction's keys. But a conflict means
+// precisely that this transaction has not written yet, so a dependent endorsed
+// now would read a state missing this write and conflict for the same reason.
+// The node goes back only at an outcome that really is final, which is untrack's
+// job.
 //
-//   - Not re-entering the manager is what makes that safe. A transaction sent
-//     back through the admitted channel becomes a second node, while the
-//     detector still holds the first node's keys (dropped only when it is fed
-//     back), so the new node would wait on the held one forever.
+// Not re-entering the admitted channel is what makes keeping the node safe.
+// Re-admitting would build a second node for the same transaction while the
+// dependency detector still holds the first node's keys, which it releases only
+// when that node is fed back to the manager. The second node would then wait on
+// keys the first will never release, deadlocking this transaction and everything
+// behind it.
 //
-// This is sound only while the second execution touches the first's keys, which
-// are what the graph is still protecting — the assumption ReusableEndorsement
-// documents: a key only a re-execution touches is neither protected nor recorded.
+// All of this holds only while the second execution touches the keys the first
+// touched, since those are what the graph is still protecting. That is the
+// assumption ReusableEndorsement documents: a key only a re-execution reaches is
+// neither protected by the graph nor recorded in it.
 //
-// Nothing guards the append against duplicates, and what that rests on is
-// narrower than it reads. The attempt that conflicted did leave the ready list
-// when Dequeue served it, and Handle collapses a block's repeated attempts of
-// one hash, so a block cannot append twice. But a second envelope for the same
-// transaction, conflicting in a *later* block, reaches here while the copy this
-// append added is still on the list: two live attempts of one transaction.
+// One gap is left open: nothing guards the append against duplicates, and the
+// reason that has been safe is narrow. Within a single block it cannot happen,
+// because the conflicting attempt left the ready list when Dequeue served it and
+// Handle collapses a block's repeated attempts of one hash. But a second
+// envelope for the same transaction, conflicting in a later block, arrives while
+// the copy appended here is still on the list, leaving two live attempts of one
+// transaction. Closing that needs the entry to know an attempt is outstanding,
+// which nothing records; refusing here is not the fix, because a false return
+// means "budget exhausted" and the caller turns that into giveUp, which drops
+// the transaction and debug-panics.
 //
-// Closing it needs the
-// entry to know that an attempt is already outstanding, which nothing records;
-// refusing here is not the fix, because false means "budget exhausted" and the
-// caller turns that straight into giveUp, which drops the transaction and
-// debug-panics.
-//
-// It does not untrack either, so untrackOrRetry stays the only caller of
-// untrack. Caller must hold q.mu.
+// retry does not untrack, which keeps untrackOrRetry the only caller of untrack.
 func (q *DepGraphQueue) retry(hash common.Hash) bool {
 	t := q.tracked[hash]
 	if t.retries >= q.maxMVCCRetries {
