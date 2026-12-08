@@ -72,17 +72,18 @@ pre-pull-images:  ## Pre-pull docker images used by the integration tests
 integration-tests: pre-pull-images  ## Fabric (fablo) integration tests, incl. network bring-up
 	@VERBOSE=$(VERBOSE) FABRIC_VERSION=$(FABRIC_VERSION) ./scripts/run_integration_test.sh
 
-# Container images for fabric-x
-TOOLS_IMAGE          ?= ghcr.io/hyperledger/fabric-x-tools:1.0.3
-ORDERER_IMAGE        ?= ghcr.io/hyperledger/fabric-x-orderer:1.0.0
-TEST_COMMITTER_IMAGE ?= docker.io/hyperledger/fabric-x-committer-test-node:1.0.7
+# Container images for fabric-x. The compose files substitute these, so each
+# image is configured here rather than repeated per service.
+ORDERER_IMAGE        ?= ghcr.io/chaguar/orderer:1.0.13
+COMMITTER_IMAGE      ?= ghcr.io/chaguar/committer:1.0.9
+TEST_COMMITTER_IMAGE ?= ghcr.io/chaguar/committer-test-node:1.0.9
+export ORDERER_IMAGE COMMITTER_IMAGE TEST_COMMITTER_IMAGE
 
 # Namespace init defaults
 NS          ?= basic
 NS1         ?= real
 NS2         ?= synthetic
 POLICY      ?= AND('Org1MSP.member')
-NETWORK     ?= fabric-x
 
 # Second namespace for the namespace-isolation matrix
 # (integration/namespace_isolation_test.go). It carries the same single-org
@@ -106,18 +107,8 @@ READY_ATTEMPTS ?= 30
 define create-namespace
 @echo "Creating namespace $(1)..."
 @ok=0; delay=1; for attempt in $$(seq 1 $(or $(3),1)); do \
-	if $(DOCKER) run --rm --network $(NETWORK) \
-		--user "$(UID):$(GID)" \
-		--env "FX_NS=$(1)" \
-		--env "FX_POLICY=$(2)" \
-		-v "$(PWD)/testdata/fxconfig.yaml:/config/fxconfig.yaml:ro,Z" \
-		-v "$(PWD)/testdata/crypto/peerOrganizations/org1.example.com/peers/fxconfig.org1.example.com/tls:/tls:ro,Z" \
-		-v "$(PWD)/testdata/crypto/peerOrganizations/org1.example.com/users/channel_admin@org1.example.com/msp:/msp:ro,Z" \
-		-v "$(PWD)/testdata/crypto/peerOrganizations/org1.example.com/msp/tlscacerts/tlsca.org1.example.com-cert.pem:/org-tls-ca.pem:ro,Z" \
-		-v "$(PWD)/testdata/crypto/ordererOrganizations/orderer-org-1/msp/tlscacerts/tlsca.orderer-org-1-cert.pem:/orderer-tls-ca.pem:ro,Z" \
-		$(TOOLS_IMAGE) \
-		sh -c 'fxconfig namespace list --config=/config/fxconfig.yaml 2>/dev/null | grep -q ") $$FX_NS:" || \
-		fxconfig namespace create "$$FX_NS" --policy="$$FX_POLICY" --endorse --submit --wait --config=/config/fxconfig.yaml'; then \
+	if go tool fxconfig namespace list --config=testdata/fxconfig.yaml 2>/dev/null | grep -q ") $(1):" || \
+		go tool fxconfig namespace create "$(1)" --policy="$(2)" --endorse --submit --wait --config=testdata/fxconfig.yaml; then \
 		ok=1; break; \
 	fi; \
 	echo "  namespace $(1): attempt $$attempt failed, retrying in $$delay""s..."; \
@@ -129,11 +120,7 @@ endef
 .PHONY: init-x
 init-x:  ## Generate fabric-x crypto material (one-time)
 	@rm -rf testdata/crypto
-	@$(DOCKER) run --rm \
-		--user "$(UID):$(GID)" \
-		-v "$(PWD)/testdata:/config" \
-		$(TOOLS_IMAGE) \
-		cryptogen generate --config=/config/crypto-config.yaml --output=/config/crypto
+	@go tool cryptogen generate --config=testdata/crypto-config.yaml --output=testdata/crypto
 	@# Routers and assemblers accept client certs from any peer org — concatenate all peer TLS CAs.
 	@cat testdata/crypto/peerOrganizations/org1.example.com/msp/tlscacerts/tlsca.org1.example.com-cert.pem \
 		testdata/crypto/peerOrganizations/org2.example.com/msp/tlscacerts/tlsca.org2.example.com-cert.pem \
@@ -147,13 +134,10 @@ init-x:  ## Generate fabric-x crypto material (one-time)
 		createSharedConfigProto \
 		--sharedConfigYaml=/config/shared_config.yaml \
 		--output=/config/crypto/
-	@$(DOCKER) run --rm \
-		--user "$(UID):$(GID)" \
-		-v "$(PWD)/testdata:/config" \
-		$(TOOLS_IMAGE) \
-		configtxgen --channelID mychannel --profile OrgsChannel \
-		--outputBlock /config/crypto/config-block.pb.bin \
-		--configPath /config
+	@# Paths inside testdata/configtx.yaml are relative to --configPath.
+	@go tool configtxgen --channelID mychannel --profile OrgsChannel \
+		--outputBlock testdata/crypto/config-block.pb.bin \
+		--configPath testdata
 	@# Make crypto files readable by Prometheus (runs as nobody/uid 65534)
 	@find testdata/crypto -type d -exec chmod a+rx {} +
 	@find testdata/crypto -type f -exec chmod a+r {} +
