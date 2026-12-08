@@ -176,6 +176,37 @@ func (api *HardhatAPI) SetBalance(ctx context.Context, address common.Address, b
 	return nil
 }
 
+// FundAccounts sets every address's wei balance to balance in one priming
+// transaction, blocking until all of them read back. The testnode calls it once
+// at startup, so the known Hardhat EOAs can pay for gas and value transfers.
+//
+// The balances go through the ledger like any other priming write, so the
+// network validates later transactions against them; a no-op when every account
+// already holds balance.
+func (api *HardhatAPI) FundAccounts(ctx context.Context, addresses []common.Address, balance *big.Int) error {
+	if balance == nil || balance.Sign() <= 0 || len(addresses) == 0 {
+		return nil
+	}
+	return api.prime(ctx, "fund accounts",
+		func(p *primer.StatePrimer) {
+			for _, addr := range addresses {
+				p.SetBalance(addr, balance)
+			}
+		},
+		func(ctx context.Context) (bool, error) {
+			for _, addr := range addresses {
+				got, err := api.backend.BalanceAt(ctx, addr, nil)
+				if err != nil {
+					return false, err
+				}
+				if got.Cmp(balance) != 0 {
+					return false, nil
+				}
+			}
+			return true, nil
+		})
+}
+
 // SetCode sets an account's code (hardhat_setCode), blocking until the change is
 // committed and reflected in reads of the account's code. Empty code clears it.
 //

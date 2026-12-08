@@ -55,6 +55,12 @@ type App struct {
 	rpcServer     *rpc.Server
 	httpServer    *http.Server
 	metricsServer *http.Server
+
+	// beforeServe runs once the initial sync is done and the gateway has started,
+	// before the HTTP server accepts requests. The testnode funds its test
+	// accounts here: funding is a ledger transaction, so it needs a running
+	// synchronizer. Nil outside the testnode.
+	beforeServe func(ctx context.Context) error
 }
 
 // Gateway returns the inner gateway, e.g. for use in tests.
@@ -244,6 +250,7 @@ func buildApp(ctx context.Context, cfg config.Config, gwSigner sdk.Signer, logge
 
 	// Create RPC server - use test server if explicitly enabled
 	var rpcServer *rpc.Server
+	var beforeServe func(ctx context.Context) error
 	if test != nil {
 		// UNSAFE: Test RPC methods enabled - load test accounts
 		appLogger.Warn("Test RPC methods enabled (eth_accounts, eth_sendTransaction)")
@@ -254,14 +261,6 @@ func buildApp(ctx context.Context, cfg config.Config, gwSigner sdk.Signer, logge
 			filterAPI.Close()
 			return nil, fmt.Errorf("failed to load test accounts: %w", err)
 		}
-
-		// Pre-fund known Hardhat test EOAs so value transfers pass the balance
-		// check (issue #254). Test RPC / testnode only. Production accounts stay at zero.
-		if err := testimpl.FundTestAccounts(ctx, test.kvs, cfg.Network.Namespace, testAccountMgr.Addresses, testimpl.DefaultTestAccountBalance); err != nil {
-			filterAPI.Close()
-			return nil, fmt.Errorf("failed to fund test accounts: %w", err)
-		}
-		appLogger.Infof("Funded %d test accounts with %s wei each", len(testAccountMgr.Addresses), testimpl.DefaultTestAccountBalance.String())
 
 		revertibleKVS, okKVS := test.kvs.(estorage.Revertible)
 		if !okKVS {
@@ -290,10 +289,21 @@ func buildApp(ctx context.Context, cfg config.Config, gwSigner sdk.Signer, logge
 			return nil, fmt.Errorf("failed to create state primer: %w", err)
 		}
 
-		rpcServer, err = testimpl.NewTestServer(gateway, testAccountMgr.Addresses, testAccountMgr.PrivateKeys, revertibleKVS, snapshotStore, gateway.TxQueue, testGate, statePrimer, filterAPI, test.cutter)
+		hardhat := testimpl.NewHardhatAPI(statePrimer, gateway, test.cutter)
+		rpcServer, err = testimpl.NewTestServer(gateway, testAccountMgr.Addresses, testAccountMgr.PrivateKeys, revertibleKVS, snapshotStore, gateway.TxQueue, testGate, hardhat, filterAPI, test.cutter)
 		if err != nil {
 			filterAPI.Close()
 			return nil, err
+		}
+
+		// Pre-fund known Hardhat test EOAs so value transfers pass the balance
+		// check (issue #254). Test RPC / testnode only. Production accounts stay at zero.
+		beforeServe = func(ctx context.Context) error {
+			if err := hardhat.FundAccounts(ctx, testAccountMgr.Addresses, testimpl.DefaultTestAccountBalance); err != nil {
+				return fmt.Errorf("failed to fund test accounts: %w", err)
+			}
+			appLogger.Infof("Funded %d test accounts with %s wei each", len(testAccountMgr.Addresses), testimpl.DefaultTestAccountBalance.String())
+			return nil
 		}
 	} else {
 		// Production server without test methods
@@ -313,6 +323,7 @@ func buildApp(ctx context.Context, cfg config.Config, gwSigner sdk.Signer, logge
 		chain:         chain,
 		filterAPI:     filterAPI,
 		rpcServer:     rpcServer,
+		beforeServe:   beforeServe,
 	}, nil
 }
 
@@ -376,6 +387,12 @@ func (a *App) Run(ctx context.Context) error {
 	// Start gateway worker pool
 	appLogger.Debugf("starting gateway with %d workers", a.cfg.Gateway.WorkerCount)
 	a.gateway.Start(gctx)
+
+	if a.beforeServe != nil {
+		if err := a.beforeServe(gctx); err != nil {
+			return err
+		}
+	}
 
 	// Serve this org's own endorser over gRPC when configured, so other orgs
 	// can reach it. cfg.Endorser itself is nil for the self-contained testnode
