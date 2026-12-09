@@ -34,7 +34,11 @@ func newServerPrimer(t *testing.T) *primer.StatePrimer {
 }
 
 func newServer(b api.Backend, sp *primer.StatePrimer) (*rpc.Server, error) {
-	return NewTestServer(b, nil, nil, &mockRevertibleKVS{}, &mockRevertibleStore{}, &fakePool{}, &recordingNonces{}, sp, nil, &fakeCutter{})
+	var hardhat *HardhatAPI
+	if sp != nil {
+		hardhat = NewHardhatAPI(sp, b, &fakeCutter{})
+	}
+	return NewTestServer(b, nil, nil, &mockRevertibleKVS{}, &mockRevertibleStore{}, &fakePool{}, &recordingNonces{}, hardhat, nil, &fakeCutter{})
 }
 
 // chainIDErrBackend fails the chain id lookup the net API needs.
@@ -81,10 +85,10 @@ func TestNewTestServer_RegistersNamespaces(t *testing.T) {
 	}
 }
 
-// The server cannot start without a state primer or a chain id.
+// The server cannot start without a Hardhat API or a chain id.
 func TestNewTestServer_Errors(t *testing.T) {
 	if _, err := newServer(&mockBackend{}, nil); err == nil {
-		t.Error("expected an error without a state primer")
+		t.Error("expected an error without a Hardhat API")
 	}
 	if _, err := newServer(&chainIDErrBackend{}, newServerPrimer(t)); err == nil {
 		t.Error("expected an error when the chain id lookup fails")
