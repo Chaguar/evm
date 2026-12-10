@@ -62,15 +62,34 @@ func TestIdentityConfigValidate(t *testing.T) {
 		wantErr string
 	}{
 		{"valid", IdentityConfig{MspID: "Org1MSP", MSPDir: dir}, ""},
+		{"valid full serialization", IdentityConfig{MspID: "Org1MSP", MSPDir: dir, Serialization: "full"}, ""},
 		{"no msp-id", IdentityConfig{MspID: "", MSPDir: dir}, "msp-id"},
 		{"no msp-dir", IdentityConfig{MspID: "Org1MSP", MSPDir: ""}, "msp-dir"},
 		{"msp-dir not exist", IdentityConfig{MspID: "Org1MSP", MSPDir: "/no/such/dir"}, "msp-dir"},
 		{"msp-dir is file", IdentityConfig{MspID: "Org1MSP", MSPDir: file}, "not a directory"},
+		{"bad serialization", IdentityConfig{MspID: "Org1MSP", MSPDir: dir, Serialization: "der"}, "serialization"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			checkErr(t, tt.cfg.Validate(), tt.wantErr)
 		})
+	}
+}
+
+func TestIdentityConfigIsSetAndSerializationMode(t *testing.T) {
+	if (IdentityConfig{}).IsSet() {
+		t.Fatal("empty identity should not be set")
+	}
+	if !(IdentityConfig{MspID: "Org1MSP"}).IsSet() {
+		t.Fatal("msp-id alone should count as set")
+	}
+	mode, err := (IdentityConfig{}).SerializationMode()
+	if err != nil || mode != IdentitySerializationHash {
+		t.Fatalf("default mode = %q err=%v want hash", mode, err)
+	}
+	mode, err = (IdentityConfig{Serialization: "FULL"}).SerializationMode()
+	if err != nil || mode != IdentitySerializationFull {
+		t.Fatalf("full mode = %q err=%v", mode, err)
 	}
 }
 
