@@ -3,23 +3,23 @@ module github.com/hyperledger/fabric-x-evm
 go 1.27.4
 
 tool (
+	github.com/Chaguar/common/cmd/configtxgen
+	github.com/Chaguar/common/cmd/cryptogen
 	github.com/ethereum/go-ethereum/cmd/abigen
 	github.com/google/addlicense
-	github.com/hyperledger/fabric-x/tools/configtxgen
-	github.com/hyperledger/fabric-x/tools/cryptogen
 	github.com/hyperledger/fabric-x/tools/fxconfig
 	honnef.co/go/tools/cmd/staticcheck
 )
 
 require (
-	github.com/Chaguar/committer v1.0.8
-	github.com/Chaguar/common v0.2.15
+	github.com/Chaguar/committer v1.0.9
+	github.com/Chaguar/common v0.2.19-0.20261207120915-329b4f41215f
 	github.com/ethereum/go-ethereum v1.17.8
 	github.com/gorilla/websocket v1.5.3
 	github.com/holiman/uint256 v1.3.2
-	github.com/hyperledger/fabric-lib-go v1.1.5
+	github.com/hyperledger/fabric-lib-go v1.1.6
 	github.com/hyperledger/fabric-protos-go-apiv2 v0.3.7
-	github.com/hyperledger/fabric-x-sdk v0.2.2-0.20261207153231-52746fcfc400
+	github.com/hyperledger/fabric-x-sdk v0.2.2-0.20261209085718-44d9e85bf523
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/spf13/cobra v1.10.2
@@ -99,11 +99,9 @@ require (
 	github.com/holiman/billy v0.0.0-20250707135307-f2f9b9aae7db // indirect
 	github.com/holiman/bloomfilter/v2 v2.0.3 // indirect
 	github.com/huin/goupnp v1.3.0 // indirect
-	github.com/hyperledger/SmartBFT v1.0.3-0.20261010195840-f44fcdf9f24f // indirect
+	github.com/hyperledger/SmartBFT v1.0.3 // indirect
 	github.com/hyperledger/fabric-amcl v0.0.0-20230602173724-9e02669dceb2 // indirect
-	github.com/hyperledger/fabric-x v1.0.3 // indirect
-	github.com/hyperledger/fabric-x-committer v1.0.7 // indirect
-	github.com/hyperledger/fabric-x-common v0.2.12 // indirect
+	github.com/hyperledger/fabric-x v1.0.4 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/influxdata/influxdb-client-go/v2 v2.4.0 // indirect
 	github.com/influxdata/influxdb1-client v0.0.0-20220302092344-a9ab5670611c // indirect

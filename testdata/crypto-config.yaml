@@ -4,9 +4,11 @@ OrdererOrgs:
     Domain: orderer-org-1
     EnableNodeOUs: false
     CA:
+      PublicKeyAlgorithm: mldsa65
       Hostname: ca
     Specs:
       - Hostname: router
+        PublicKeyAlgorithm: mldsa65
         Party: party1
         SANS:
           - orderer-party1-router
@@ -16,6 +18,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: batcher1
+        PublicKeyAlgorithm: mldsa65
         Party: party1
         SANS:
           - orderer-party1-batcher
@@ -25,6 +28,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: consenter
+        PublicKeyAlgorithm: mldsa65
         Party: party1
         SANS:
           - orderer-party1-consenter
@@ -34,6 +38,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: assembler
+        PublicKeyAlgorithm: mldsa65
         Party: party1
         SANS:
           - orderer-party1-assembler
@@ -43,15 +48,18 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
     Users:
+      PublicKeyAlgorithm: mldsa65
       Count: 1
 
   - Name: orderer-org-2
     Domain: orderer-org-2
     EnableNodeOUs: false
     CA:
+      PublicKeyAlgorithm: mldsa65
       Hostname: ca
     Specs:
       - Hostname: router
+        PublicKeyAlgorithm: mldsa65
         Party: party2
         SANS:
           - orderer-party2-router
@@ -61,6 +69,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: batcher1
+        PublicKeyAlgorithm: mldsa65
         Party: party2
         SANS:
           - orderer-party2-batcher
@@ -70,6 +79,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: consenter
+        PublicKeyAlgorithm: mldsa65
         Party: party2
         SANS:
           - orderer-party2-consenter
@@ -79,6 +89,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: assembler
+        PublicKeyAlgorithm: mldsa65
         Party: party2
         SANS:
           - orderer-party2-assembler
@@ -88,15 +99,18 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
     Users:
+      PublicKeyAlgorithm: mldsa65
       Count: 1
 
   - Name: orderer-org-3
     Domain: orderer-org-3
     EnableNodeOUs: false
     CA:
+      PublicKeyAlgorithm: mldsa65
       Hostname: ca
     Specs:
       - Hostname: router
+        PublicKeyAlgorithm: mldsa65
         Party: party3
         SANS:
           - orderer-party3-router
@@ -106,6 +120,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: batcher1
+        PublicKeyAlgorithm: mldsa65
         Party: party3
         SANS:
           - orderer-party3-batcher
@@ -115,6 +130,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: consenter
+        PublicKeyAlgorithm: mldsa65
         Party: party3
         SANS:
           - orderer-party3-consenter
@@ -124,6 +140,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: assembler
+        PublicKeyAlgorithm: mldsa65
         Party: party3
         SANS:
           - orderer-party3-assembler
@@ -133,15 +150,18 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
     Users:
+      PublicKeyAlgorithm: mldsa65
       Count: 1
 
   - Name: orderer-org-4
     Domain: orderer-org-4
     EnableNodeOUs: false
     CA:
+      PublicKeyAlgorithm: mldsa65
       Hostname: ca
     Specs:
       - Hostname: router
+        PublicKeyAlgorithm: mldsa65
         Party: party4
         SANS:
           - orderer-party4-router
@@ -151,6 +171,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: batcher1
+        PublicKeyAlgorithm: mldsa65
         Party: party4
         SANS:
           - orderer-party4-batcher
@@ -160,6 +181,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: consenter
+        PublicKeyAlgorithm: mldsa65
         Party: party4
         SANS:
           - orderer-party4-consenter
@@ -169,6 +191,7 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: assembler
+        PublicKeyAlgorithm: mldsa65
         Party: party4
         SANS:
           - orderer-party4-assembler
@@ -178,13 +201,21 @@ OrdererOrgs:
           - 127.0.0.1
           - ::1
     Users:
+      PublicKeyAlgorithm: mldsa65
       Count: 1
 
 PeerOrgs:
   - Name: Org1
     Domain: org1.example.com
-    EnableNodeOUs: false
+    # NodeOUs keeps the signing cert out of admincerts. The fxconfig tool pins its
+    # local MSP to msp.MSPv1_0 (fabric-x/tools/fxconfig/internal/msp/signer.go),
+    # and only MSPv3_0 accepts ML-DSA, so an ML-DSA self-admin cert fails its MSP
+    # setup with "admin 0 is invalid". Roles come from the OU instead, which the
+    # channel MSP honours (its version is floored to MSPv3_0). The orderer orgs
+    # keep admincerts: their MSPs are only ever loaded at MSPv3_0.
+    EnableNodeOUs: true
     CA:
+      PublicKeyAlgorithm: mldsa65
       hostname: ca
       SANS:
         - 0.0.0.0
@@ -192,12 +223,14 @@ PeerOrgs:
         - 127.0.0.1
         - ::1
     Users:
+      PublicKeyAlgorithm: mldsa65
       Count: 1
       Specs:
         - Name: channel_admin
           HSM: false
     Specs:
       - Hostname: committer-sidecar
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -205,6 +238,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: committer-coordinator
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -212,6 +246,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: committer-validator
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -219,6 +254,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: committer-verifier
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -226,6 +262,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: committer-query-service
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -233,6 +270,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: endorser
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -240,6 +278,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: fxconfig
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -247,6 +286,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: committer-test
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -261,8 +301,15 @@ PeerOrgs:
 
   - Name: Org2
     Domain: org2.example.com
-    EnableNodeOUs: false
+    # NodeOUs keeps the signing cert out of admincerts. The fxconfig tool pins its
+    # local MSP to msp.MSPv1_0 (fabric-x/tools/fxconfig/internal/msp/signer.go),
+    # and only MSPv3_0 accepts ML-DSA, so an ML-DSA self-admin cert fails its MSP
+    # setup with "admin 0 is invalid". Roles come from the OU instead, which the
+    # channel MSP honours (its version is floored to MSPv3_0). The orderer orgs
+    # keep admincerts: their MSPs are only ever loaded at MSPv3_0.
+    EnableNodeOUs: true
     CA:
+      PublicKeyAlgorithm: mldsa65
       hostname: ca
       SANS:
         - 0.0.0.0
@@ -270,12 +317,14 @@ PeerOrgs:
         - 127.0.0.1
         - ::1
     Users:
+      PublicKeyAlgorithm: mldsa65
       Count: 1
       Specs:
         - Name: channel_admin
           HSM: false
     Specs:
       - Hostname: committer-org2-sidecar
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -283,6 +332,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: committer-org2-coordinator
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -290,6 +340,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: committer-org2-validator
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -297,6 +348,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: committer-org2-verifier
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -304,6 +356,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: committer-org2-query-service
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
@@ -311,6 +364,7 @@ PeerOrgs:
           - 127.0.0.1
           - ::1
       - Hostname: endorser
+        PublicKeyAlgorithm: mldsa65
         SANS:
           - host.docker.internal
           - 0.0.0.0
