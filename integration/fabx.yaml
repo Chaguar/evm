@@ -38,9 +38,13 @@ gateway:
   #   - localhost
   #   - fxevm-gateway.default.svc.cluster.local
 
+  # Optional on Fabric-X: omit identity for anonymous envelopes (mTLS only).
+  # When identity is set, serialization defaults to hash (known_certs). Use
+  # full here so the local test network keeps working without known_certs.
   identity:
     msp-id: Org1MSP
     msp-dir: ../testdata/crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/msp
+    serialization: full
 
   database:
     connection-string: "file:gateway.db?mode=memory&cache=shared"

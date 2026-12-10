@@ -86,6 +86,23 @@ func TestConfigValidate(t *testing.T) {
 		{"missing identity msp-id", func(c *config.Config) { c.Gateway.Identity.MspID = "" }, "msp-id"},
 		{"missing identity msp-dir", func(c *config.Config) { c.Gateway.Identity.MSPDir = "" }, "msp-dir"},
 		{"msp-dir not exist", func(c *config.Config) { c.Gateway.Identity.MSPDir = "/no/such/dir" }, "msp-dir"},
+		{"fabric-x may omit gateway identity", func(c *config.Config) {
+			c.Network.Protocol = "fabric-x"
+			c.Network.NsVersion = "0"
+			c.Gateway.Identity = common.IdentityConfig{}
+		}, ""},
+		{"classic fabric requires gateway identity", func(c *config.Config) {
+			c.Network.Protocol = "fabric"
+			c.Gateway.Identity = common.IdentityConfig{}
+		}, "gateway.identity is required"},
+		{"serialization without identity", func(c *config.Config) {
+			c.Network.Protocol = "fabric-x"
+			c.Network.NsVersion = "0"
+			c.Gateway.Identity = common.IdentityConfig{Serialization: "hash"}
+		}, "serialization requires"},
+		{"bad identity serialization", func(c *config.Config) {
+			c.Gateway.Identity.Serialization = "der"
+		}, "serialization"},
 		{"missing db conn-string", func(c *config.Config) { c.Gateway.Database.ConnString = "" }, "gateway.database.connection-string"},
 		{"nil committer endpoint", func(c *config.Config) { c.Committer.Endpoint = nil }, "endpoint"},
 		{"missing committer cert", func(c *config.Config) { c.Committer.TLS.CertPath = "/no/cert" }, "tls.cert-path"},
