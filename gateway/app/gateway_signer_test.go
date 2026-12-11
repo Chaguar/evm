@@ -13,7 +13,7 @@ import (
 )
 
 func TestGatewaySignerFromConfig_UnsetReturnsNil(t *testing.T) {
-	s, err := gatewaySignerFromConfig(common.IdentityConfig{})
+	s, err := GatewaySignerFromConfig(common.IdentityConfig{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -25,7 +25,7 @@ func TestGatewaySignerFromConfig_UnsetReturnsNil(t *testing.T) {
 func TestGatewaySignerFromConfig_FullAndHash(t *testing.T) {
 	dir := testMSPDir(t)
 	id := common.IdentityConfig{MspID: "Org1MSP", MSPDir: dir, Serialization: "full"}
-	full, err := gatewaySignerFromConfig(id)
+	full, err := GatewaySignerFromConfig(id)
 	if err != nil {
 		t.Fatalf("full: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestGatewaySignerFromConfig_FullAndHash(t *testing.T) {
 	}
 
 	id.Serialization = "hash"
-	hashed, err := gatewaySignerFromConfig(id)
+	hashed, err := GatewaySignerFromConfig(id)
 	if err != nil {
 		t.Fatalf("hash: %v", err)
 	}
