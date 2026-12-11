@@ -192,9 +192,9 @@ type DepGraphQueue struct {
 // DefaultVhosts is used when Gateway.Vhosts is unset.
 var DefaultVhosts = []string{"localhost"}
 
-// validateGatewayIdentity applies #465 rules: classic Fabric always needs an
-// MSP identity; Fabric-X may omit it (anonymous envelopes / mTLS only). When
-// identity is set, msp fields and serialization must be valid.
+// validateGatewayIdentity: classic Fabric always needs an MSP identity;
+// Fabric-X may omit it (anonymous envelopes / mTLS only). When identity is
+// set, msp fields and serialization must be valid.
 func validateGatewayIdentity(protocol string, protocolErr error, id common.IdentityConfig) error {
 	if protocolErr != nil {
 		// Protocol error is already reported; skip identity rules that depend on it.
