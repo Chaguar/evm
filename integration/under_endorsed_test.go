@@ -62,7 +62,7 @@ func buildUnderEndorsedGatewayApp(t *testing.T) (*app.App, *params.ChainConfig) 
 		cfg.Endorser.Server = nil
 	}
 
-	gwSigner, err := app.GatewaySignerFromConfig(cfg.Gateway.Identity)
+	gwSigner, err := app.GatewaySignerFromConfig(cfg.Network.Protocol, cfg.Gateway.Identity)
 	if err != nil {
 		t.Fatalf("gateway signer: %v", err)
 	}

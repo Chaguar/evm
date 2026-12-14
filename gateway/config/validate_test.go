@@ -103,6 +103,17 @@ func TestConfigValidate(t *testing.T) {
 		{"bad identity serialization", func(c *config.Config) {
 			c.Gateway.Identity.Serialization = "der"
 		}, "serialization"},
+		{"classic fabric rejects hash serialization", func(c *config.Config) {
+			c.Network.Protocol = "fabric"
+			c.Gateway.Identity.Serialization = "hash"
+		}, `serialization "hash" requires network.protocol "fabric-x"`},
+		{"classic fabric accepts default serialization", func(c *config.Config) {
+			c.Network.Protocol = "fabric"
+		}, ""},
+		{"classic fabric accepts full serialization", func(c *config.Config) {
+			c.Network.Protocol = "fabric"
+			c.Gateway.Identity.Serialization = "full"
+		}, ""},
 		{"missing db conn-string", func(c *config.Config) { c.Gateway.Database.ConnString = "" }, "gateway.database.connection-string"},
 		{"nil committer endpoint", func(c *config.Config) { c.Committer.Endpoint = nil }, "endpoint"},
 		{"missing committer cert", func(c *config.Config) { c.Committer.TLS.CertPath = "/no/cert" }, "tls.cert-path"},

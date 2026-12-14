@@ -234,7 +234,7 @@ func buildTestHarness(t *testing.T, logger sdk.Logger, cfg config.Config, evmCon
 	var gwSigner sdk.Signer
 	if cfg.Gateway.Identity.IsSet() {
 		var err error
-		gwSigner, err = app.GatewaySignerFromConfig(cfg.Gateway.Identity)
+		gwSigner, err = app.GatewaySignerFromConfig(cfg.Network.Protocol, cfg.Gateway.Identity)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -149,7 +149,7 @@ func buildSplitGatewayApp(t *testing.T, configFile, remoteAddr string) (*app.App
 	serve.PreAllocateListener(t, cfg.Endorser.Server)
 	localAddr := cfg.Endorser.Server.Endpoint.Address()
 
-	gwSigner, err := app.GatewaySignerFromConfig(cfg.Gateway.Identity)
+	gwSigner, err := app.GatewaySignerFromConfig(cfg.Network.Protocol, cfg.Gateway.Identity)
 	if err != nil {
 		t.Fatalf("gateway signer: %v", err)
 	}

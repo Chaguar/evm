@@ -209,7 +209,7 @@ func validateGatewayIdentity(protocol string, protocolErr error, id common.Ident
 		}
 		return nil
 	}
-	if err := id.Validate(); err != nil {
+	if err := id.Validate(protocol); err != nil {
 		return fmt.Errorf("gateway.identity: %w", err)
 	}
 	return nil
