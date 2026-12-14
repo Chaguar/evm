@@ -238,8 +238,10 @@ func buildTestHarness(t *testing.T, logger sdk.Logger, cfg config.Config, evmCon
 		if err != nil {
 			return nil, nil, err
 		}
-	} else if bypass {
-		// Local bypass tests without an MSP identity still need a stub signer.
+	} else if bypass || cfg.Network.Protocol == common.ProtocolFabric {
+		// Classic fabric (and the legacy bypass path) need a stub signer when
+		// no MSP identity is configured. Fabric-X may leave the signer nil
+		// for anonymous envelopes.
 		gwSigner = localSigner{}
 	}
 
