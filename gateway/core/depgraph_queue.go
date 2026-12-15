@@ -1469,7 +1469,10 @@ func (q *DepGraphQueue) reapExpired() {
 			expired = append(expired, hash)
 		}
 	}
-	nodes := q.takeNodes(expired)
+	var nodes dependencygraph.TxNodeBatch
+	for _, hash := range expired {
+		nodes = append(nodes, q.untrack(hash)...)
+	}
 	q.mu.Unlock()
 
 	for _, hash := range expired {
