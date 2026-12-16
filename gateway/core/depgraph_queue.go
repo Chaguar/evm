@@ -56,6 +56,12 @@ const (
 	// nonce gate's reaper drops the sender's later nonces, which stay parked
 	// behind it the whole time (see config.DepGraphQueue.MaxMVCCRetries).
 	defaultMaxMVCCRetries = 3
+	// defaultTrackedTimeout bounds how long a dequeued transaction may sit in
+	// tracked without a block or an explicit Complete. After this the reaper
+	// Completes it so silent orderer loss cannot strand dependents forever.
+	defaultTrackedTimeout = 2 * time.Minute
+	// minReaperInterval is the floor for how often the reaper scans tracked.
+	minReaperInterval = 10 * time.Millisecond
 )
 
 // positiveOrDefault resolves one optional override. A zero value is the
@@ -145,6 +151,10 @@ type trackedTx struct {
 	tx      *types.Transaction
 	node    *dependencygraph.TransactionNode
 	readyAt time.Time // STEP 9: when the dep manager released it as clash-free
+	// dequeuedAt is when Dequeue handed the tx to a worker for submission.
+	// The tracked reaper keys its timeout on this instant (time since submit
+	// hand-off). Zero means the tx has not been dequeued yet.
+	dequeuedAt time.Time
 
 	// end is the endorsement submitToManager made, kept while endorsed so that
 	// processTx need not execute the transaction again; see ReusableEndorsement.
@@ -263,6 +273,8 @@ type DepGraphQueue struct {
 	batchThreshold int
 	batchTimeout   time.Duration
 	maxMVCCRetries int
+	trackedTimeout time.Duration // zero disables the reaper
+	reaperInterval time.Duration
 
 	mu      sync.RWMutex
 	cond    *sync.Cond
@@ -313,6 +325,7 @@ func NewDepGraphQueue(cfg *config.DepGraphQueue) *DepGraphQueue {
 	batchThreshold := positiveOrDefault("BatchThreshold", cfg.BatchThreshold, defaultBatchThreshold)
 	batchTimeout := positiveOrDefault("BatchTimeout", cfg.BatchTimeout, defaultBatchTimeout)
 	maxMVCCRetries := positiveOrDefault("MaxMVCCRetries", cfg.MaxMVCCRetries, defaultMaxMVCCRetries)
+	trackedTimeout := resolveTrackedTimeout(cfg.TrackedTimeout)
 
 	// Legal but slow, so it is worth saying out loud rather than validating away:
 	// the manager takes a batch once one slot is free and then subtracts the whole
@@ -336,6 +349,8 @@ func NewDepGraphQueue(cfg *config.DepGraphQueue) *DepGraphQueue {
 		batchThreshold: batchThreshold,
 		batchTimeout:   batchTimeout,
 		maxMVCCRetries: maxMVCCRetries,
+		trackedTimeout: trackedTimeout,
+		reaperInterval: reaperIntervalFor(trackedTimeout),
 	}
 	q.cond = sync.NewCond(&q.mu)
 	q.ctx, q.cancel = context.WithCancel(context.Background())
@@ -359,6 +374,9 @@ func NewDepGraphQueue(cfg *config.DepGraphQueue) *DepGraphQueue {
 
 	q.wg.Go(func() { mgr.Run(q.ctx) })
 	q.wg.Go(q.drainReleased)
+	if q.trackedTimeout > 0 {
+		q.wg.Go(q.reaperLoop)
+	}
 	return q
 }
 
@@ -374,6 +392,31 @@ func NewDepGraphQueue(cfg *config.DepGraphQueue) *DepGraphQueue {
 // it; the integration harness calls this itself, next to Chain's, having no
 // channel to replay.
 func (q *DepGraphQueue) GoLive() { q.live.Store(true) }
+
+// resolveTrackedTimeout maps config to the reaper timeout. Zero means the
+// built-in default; a negative value disables the reaper.
+func resolveTrackedTimeout(override time.Duration) time.Duration {
+	if override < 0 {
+		return 0
+	}
+	if override == 0 {
+		return defaultTrackedTimeout
+	}
+	return override
+}
+
+// reaperIntervalFor picks how often to scan tracked. A short timeout needs a
+// short tick so tests stay snappy; a long one can afford a slower scan.
+func reaperIntervalFor(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		return 0
+	}
+	interval := timeout / 10
+	if interval < minReaperInterval {
+		return minReaperInterval
+	}
+	return interval
+}
 
 // Bind supplies the endorsement client and starts the goroutines that use it.
 // It is separate from the constructor because BuildGateway only creates the
@@ -688,10 +731,12 @@ func (q *DepGraphQueue) Dequeue() (*types.Transaction, bool) {
 
 	// STEP 10 (DepGraphQueue): measure how long the tx waited in the ready list
 	// after the dep manager released it (STEP 9→10), and report ready-list depth.
+	// Stamp dequeuedAt so the tracked reaper can bound silent post-submit loss.
 	if t, ok := q.tracked[tx.Hash()]; ok {
 		// A worker now owns this attempt, which is what makes a conflict for it
 		// plausible. See staleConflict.
 		t.dequeued = true
+		t.dequeuedAt = time.Now()
 		if !t.readyAt.IsZero() {
 			metrics.Default().ObserveStep(metrics.StepDepgraphPostRelease, time.Since(t.readyAt))
 		}
@@ -1388,6 +1433,55 @@ func (q *DepGraphQueue) drop(hash common.Hash) {
 		return
 	}
 	delete(q.tracked, hash)
+}
+
+// reaperLoop Completes dequeued transactions that never reached Handle or an
+// explicit Complete within trackedTimeout. That bounds silent orderer loss so
+// dependents and WaitingTxsLimit are not held forever.
+func (q *DepGraphQueue) reaperLoop() {
+	ticker := time.NewTicker(q.reaperInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-q.ctx.Done():
+			return
+		case <-ticker.C:
+			q.reapExpired()
+		}
+	}
+}
+
+// reapExpired finds dequeued tracked entries past trackedTimeout and releases
+// them with Complete semantics (takeNodes + release). The scan and takeNodes
+// share one write lock so a hash that is Completely removed and then
+// re-enqueued cannot be killed by a stale expiry decision. ForgetTx matches
+// the detected submit-failure path in BatchSubmitter.
+func (q *DepGraphQueue) reapExpired() {
+	now := time.Now()
+
+	q.mu.Lock()
+	var expired []common.Hash
+	for hash, t := range q.tracked {
+		if t.dequeuedAt.IsZero() {
+			continue
+		}
+		if now.Sub(t.dequeuedAt) >= q.trackedTimeout {
+			expired = append(expired, hash)
+		}
+	}
+	var nodes dependencygraph.TxNodeBatch
+	for _, hash := range expired {
+		nodes = append(nodes, q.untrack(hash)...)
+	}
+	q.mu.Unlock()
+
+	for _, hash := range expired {
+		depGraphLogger.Warnf(
+			"DepGraphQueue reaper: tx %s still tracked %s after dequeue; completing to free dependents",
+			hash.Hex(), q.trackedTimeout)
+		metrics.Default().ForgetTx(hash)
+	}
+	q.release(nodes)
 }
 
 // Close stops the manager and wakes anyone blocked in Dequeue. Safe to call
