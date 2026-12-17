@@ -15,16 +15,16 @@ import (
 	"github.com/hyperledger/fabric-x-sdk/state"
 )
 
-// TestRevertibleLightKVS_SatisfiesRevertible is a compile-time-ish check that the
+// TestLightKVS_SatisfiesRevertible is a compile-time-ish check that the
 // type gateway/app and gateway/testimpl rely on actually implements Revertible.
-func TestRevertibleLightKVS_SatisfiesRevertible(t *testing.T) {
+func TestLightKVS_SatisfiesRevertible(t *testing.T) {
 	var _ Revertible = NewLightKVS(2)
 }
 
-// TestRevertibleLightKVS_RevertToBlock exercises the same sequence Hardhat's
+// TestLightKVS_RevertToBlock exercises the same sequence Hardhat's
 // evm_snapshot/evm_revert drives: commit a couple of blocks, then roll back to an
 // earlier one and verify reads reflect the rolled-back state.
-func TestRevertibleLightKVS_RevertToBlock(t *testing.T) {
+func TestLightKVS_RevertToBlock(t *testing.T) {
 	kvs := NewLightKVS(4)
 
 	// Block 1: key1 = v1
@@ -82,7 +82,7 @@ func TestRevertibleLightKVS_RevertToBlock(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_RevertedReadsValidateUnderFabricX pins the agreement
+// TestLightKVS_RevertedReadsValidateUnderFabricX pins the agreement
 // evm_revert depends on: the testnode rewinds this store and fabrictest's world
 // state (a state.RevertibleDB) to the same block, and a transaction simulated
 // afterwards must validate against that world state.
@@ -90,7 +90,7 @@ func TestRevertibleLightKVS_RevertToBlock(t *testing.T) {
 // It reads a key that existed at the revert target but was overwritten after it,
 // and a key first written after it, building each read the way getStateFromStore
 // does under monotonic versions.
-func TestRevertibleLightKVS_RevertedReadsValidateUnderFabricX(t *testing.T) {
+func TestLightKVS_RevertedReadsValidateUnderFabricX(t *testing.T) {
 	kvs := NewLightKVS(4)
 	ledger, err := state.NewRevertibleDB("ch", ":memory:")
 	if err != nil {
@@ -156,9 +156,9 @@ func TestRevertibleLightKVS_RevertedReadsValidateUnderFabricX(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_RevertToBlock_NoOp reverting to the current block is a
+// TestLightKVS_RevertToBlock_NoOp reverting to the current block is a
 // successful no-op.
-func TestRevertibleLightKVS_RevertToBlock_NoOp(t *testing.T) {
+func TestLightKVS_RevertToBlock_NoOp(t *testing.T) {
 	kvs := NewLightKVS(2)
 
 	if err := kvs.update([]kv{
@@ -172,8 +172,8 @@ func TestRevertibleLightKVS_RevertToBlock_NoOp(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_RevertToBlock_NotFound reverting to an unknown block errors.
-func TestRevertibleLightKVS_RevertToBlock_NotFound(t *testing.T) {
+// TestLightKVS_RevertToBlock_NotFound reverting to an unknown block errors.
+func TestLightKVS_RevertToBlock_NotFound(t *testing.T) {
 	kvs := NewLightKVS(2)
 
 	if err := kvs.update([]kv{
@@ -187,11 +187,11 @@ func TestRevertibleLightKVS_RevertToBlock_NotFound(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_RevertToBlock_SkipsEmptyBlocks is the revert-path twin of
-// TestRevertibleLightKVS_SnapshotAt_SkipsEmptyBlocks: an empty block never calls
+// TestLightKVS_RevertToBlock_SkipsEmptyBlocks is the revert-path twin of
+// TestLightKVS_SnapshotAt_SkipsEmptyBlocks: an empty block never calls
 // update, so it never gets a history entry, but evm_revert to that exact block
 // number must still succeed by falling back to the nearest older snapshot.
-func TestRevertibleLightKVS_RevertToBlock_SkipsEmptyBlocks(t *testing.T) {
+func TestLightKVS_RevertToBlock_SkipsEmptyBlocks(t *testing.T) {
 	kvs := NewLightKVS(8)
 
 	// Blocks 1 and 5 wrote; 2-4 were empty (no update, so no history entry).
@@ -234,9 +234,9 @@ func TestRevertibleLightKVS_RevertToBlock_SkipsEmptyBlocks(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_RevertThenContinue verifies that after a revert the store
+// TestLightKVS_RevertThenContinue verifies that after a revert the store
 // can keep accepting new blocks — the core interactive-testnode usage pattern.
-func TestRevertibleLightKVS_RevertThenContinue(t *testing.T) {
+func TestLightKVS_RevertThenContinue(t *testing.T) {
 	kvs := NewLightKVS(4)
 
 	for i, val := range []string{"v1", "v2", "v3"} {
@@ -273,10 +273,10 @@ func TestRevertibleLightKVS_RevertThenContinue(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_SnapshotAt_SkipsEmptyBlocks ensures historical reads
+// TestLightKVS_SnapshotAt_SkipsEmptyBlocks ensures historical reads
 // find state when Fabric block numbers advance without an update for empty blocks
 // (hop-by-distance lookup used to miss those snapshots).
-func TestRevertibleLightKVS_SnapshotAt_SkipsEmptyBlocks(t *testing.T) {
+func TestLightKVS_SnapshotAt_SkipsEmptyBlocks(t *testing.T) {
 	kvs := NewLightKVS(8)
 
 	// Blocks 1 and 5 wrote; 2–4 were empty (no update).
@@ -335,9 +335,9 @@ func TestRevertibleLightKVS_SnapshotAt_SkipsEmptyBlocks(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_SnapshotAt_NotFound covers the error path when no
+// TestLightKVS_SnapshotAt_NotFound covers the error path when no
 // preserved snapshot is at or before the requested block: here, no history.
-func TestRevertibleLightKVS_SnapshotAt_NotFound(t *testing.T) {
+func TestLightKVS_SnapshotAt_NotFound(t *testing.T) {
 	kvs := NewLightKVS(0)
 
 	if err := kvs.update([]kv{
@@ -351,10 +351,10 @@ func TestRevertibleLightKVS_SnapshotAt_NotFound(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_HistoryFullForgetsOldest verifies a full history
+// TestLightKVS_HistoryFullForgetsOldest verifies a full history
 // window drops its oldest snapshot instead of panicking, and that reads and
 // reverts to a forgotten block error while recent ones still work.
-func TestRevertibleLightKVS_HistoryFullForgetsOldest(t *testing.T) {
+func TestLightKVS_HistoryFullForgetsOldest(t *testing.T) {
 	kvs := NewLightKVS(2)
 	ctx := t.Context()
 
@@ -391,9 +391,9 @@ func TestRevertibleLightKVS_HistoryFullForgetsOldest(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_RevertAfterForgetThenContinue reverts into a window
+// TestLightKVS_RevertAfterForgetThenContinue reverts into a window
 // that has already dropped entries, then commits past its size again.
-func TestRevertibleLightKVS_RevertAfterForgetThenContinue(t *testing.T) {
+func TestLightKVS_RevertAfterForgetThenContinue(t *testing.T) {
 	kvs := NewLightKVS(2)
 	ctx := t.Context()
 
@@ -426,7 +426,7 @@ func TestRevertibleLightKVS_RevertAfterForgetThenContinue(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_RevertToBlock_DuplicateBlockNumber pins which snapshot
+// TestLightKVS_RevertToBlock_DuplicateBlockNumber pins which snapshot
 // wins when several carry the same block number.
 //
 // The testnode used to reach this on every startup: its account funding was
@@ -434,7 +434,7 @@ func TestRevertibleLightKVS_RevertAfterForgetThenContinue(t *testing.T) {
 // block 0 ended up in history twice — empty, then funded. History is
 // oldest-first, so resolving a revert by first match returned the state from
 // before the funding and every test account read back at zero.
-func TestRevertibleLightKVS_RevertToBlock_DuplicateBlockNumber(t *testing.T) {
+func TestLightKVS_RevertToBlock_DuplicateBlockNumber(t *testing.T) {
 	kvs := NewLightKVS(4)
 
 	// Two writes both labelled block 0, the way startup funding lands on top of
@@ -477,10 +477,10 @@ func TestRevertibleLightKVS_RevertToBlock_DuplicateBlockNumber(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_SnapshotAt_DuplicateBlockNumber is the read-path twin
+// TestLightKVS_SnapshotAt_DuplicateBlockNumber is the read-path twin
 // of the above: an as-of-block-0 read must see the same state a revert to block
 // 0 restores, not the earlier snapshot that shares the number.
-func TestRevertibleLightKVS_SnapshotAt_DuplicateBlockNumber(t *testing.T) {
+func TestLightKVS_SnapshotAt_DuplicateBlockNumber(t *testing.T) {
 	kvs := NewLightKVS(4)
 
 	for _, w := range []struct{ value, txID string }{{"empty", "genesis"}, {"funded", "funding"}} {
@@ -511,11 +511,11 @@ func TestRevertibleLightKVS_SnapshotAt_DuplicateBlockNumber(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_Handle_EmptyBlockAdvancesHeight verifies a block with
+// TestLightKVS_Handle_EmptyBlockAdvancesHeight verifies a block with
 // no writes still advances height when delivered through Handle. update alone
 // cannot express this (it derives the block number from the batch's first
 // entry), which is why Handle passes it explicitly.
-func TestRevertibleLightKVS_Handle_EmptyBlockAdvancesHeight(t *testing.T) {
+func TestLightKVS_Handle_EmptyBlockAdvancesHeight(t *testing.T) {
 	kvs := NewLightKVS(4)
 	ctx := t.Context()
 
@@ -532,11 +532,10 @@ func TestRevertibleLightKVS_Handle_EmptyBlockAdvancesHeight(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_Handle_ReplayIsNoOp mirrors LightKVS's own replay
-// guard: re-delivering an already-applied block with identical content is a
-// no-op, and with differing content is a loud error — in both cases without
-// bumping versions again.
-func TestRevertibleLightKVS_Handle_ReplayIsNoOp(t *testing.T) {
+// TestLightKVS_Handle_ReplayIsNoOp: re-delivering an already-applied block
+// with identical content is a no-op, and with differing content is a loud
+// error — in both cases without bumping versions again.
+func TestLightKVS_Handle_ReplayIsNoOp(t *testing.T) {
 	kvs := NewLightKVS(4)
 	ctx := t.Context()
 
@@ -562,12 +561,10 @@ func TestRevertibleLightKVS_Handle_ReplayIsNoOp(t *testing.T) {
 	}
 }
 
-// TestRevertibleLightKVS_Handle_SnapshotAtFindsHistory verifies that blocks
+// TestLightKVS_Handle_SnapshotAtFindsHistory verifies that blocks
 // delivered via Handle are findable through SnapshotAt within the history
-// window — the read side of the bug this type's Handle override closes: a
-// LightKVS.applyBlock-driven ring wrap and a SnapshotAt scan bounded by
-// NextIndex used to disagree about which slots held valid data.
-func TestRevertibleLightKVS_Handle_SnapshotAtFindsHistory(t *testing.T) {
+// window.
+func TestLightKVS_Handle_SnapshotAtFindsHistory(t *testing.T) {
 	kvs := NewLightKVS(4)
 	ctx := t.Context()
 
