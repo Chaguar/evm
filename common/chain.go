@@ -12,6 +12,9 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 )
 
+// BlockGasLimit is the block gas limit used for execution and reported over RPC.
+const BlockGasLimit = uint64(300_000_000)
+
 // BuildChainConfig creates an Ethereum chain configuration with the specified chain ID.
 // All forks through Osaka are active from block/time 0. Note that having a fork enabled
 // doesn't mean full compatibility; see COMPATIBILITY.md.

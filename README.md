@@ -42,8 +42,13 @@ go run github.com/hyperledger/fabric-x-evm/cmd/fxevm@main testnode
 
 This starts an in-process node with test RPC enabled at `http://localhost:8545` (chain ID `31337`),
 backed by in-memory storage and embedded Hardhat test accounts — nothing persists across restarts.
-Not a stand-in for a real network; see [Building and running from
-source](#building-and-running-from-source) or the samples for that.
+To run your Hardhat tests against Fabric-X, run this from your smart contract directory:
+
+```shell
+npx hardhat test --network localhost
+```
+
+Missing a feature? Check [Compatibility](docs/COMPATIBILITY.md) and [open an issue](https://github.com/hyperledger/fabric-x-evm/issues/new).
 
 ## Documentation
 

@@ -314,8 +314,6 @@ func NewExecutor(stateDB ExtendedStateDB, reader ReadStore, blockNumber *big.Int
 	if blockNumber == nil {
 		blockNumber = new(big.Int)
 	}
-	const defaultGasLimit = uint64(300_000_000)
-
 	blockCtx := vm.BlockContext{
 		CanTransfer: core.CanTransfer,
 		Transfer:    core.Transfer,
@@ -325,7 +323,7 @@ func NewExecutor(stateDB ExtendedStateDB, reader ReadStore, blockNumber *big.Int
 		Time:        blockTime,
 		Difficulty:  big.NewInt(0),  // disabled post-merge
 		Random:      &common.Hash{}, // Warning: PREVRANDAO stub must not be relied on by smart contracts.
-		GasLimit:    defaultGasLimit,
+		GasLimit:    fxcommon.BlockGasLimit,
 		BaseFee:     big.NewInt(0),
 	}
 
