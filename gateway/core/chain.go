@@ -100,6 +100,10 @@ func (c *Chain) Handle(ctx context.Context, b blocks.Block) error {
 	// DepGraphQueue still sees every outcome and can retry a conflict or release
 	// the graph node of a final one.
 	ebl.Transactions = onlyApplied(ebl.Transactions, b.Number, c.live.Load())
+	// ConvertToDomain numbered over every EVM tx, including ones we just
+	// dropped. Renumber so stored receipts stay dense (0..n-1) over what
+	// eth_getBlock* actually returns after MVCC conflicts are held back.
+	densifyStoredTxIndexes(ebl.Transactions)
 
 	parent, err := c.parentHash(ctx, b.Number)
 	if err != nil {
@@ -300,6 +304,21 @@ func logRejected(tx domain.Transaction, blockNum uint64, live bool) {
 		nonce, defaultParkedTTL)
 }
 
+// densifyStoredTxIndexes rewrites TxIndex (and matching log TxIndex / LogIndex)
+// over the transactions that will be inserted. Call after onlyApplied.
+func densifyStoredTxIndexes(txs []domain.Transaction) {
+	logIndex := int64(0)
+	for i := range txs {
+		txIndex := int64(i)
+		txs[i].TxIndex = txIndex
+		for j := range txs[i].Logs {
+			txs[i].Logs[j].TxIndex = txIndex
+			txs[i].Logs[j].LogIndex = logIndex
+			logIndex++
+		}
+	}
+}
+
 // parentHash is the hash of block number-1 as the store holds it, or the zero
 // hash for the first block (or when the store has no such block).
 func (c *Chain) parentHash(ctx context.Context, number uint64) ([]byte, error) {
@@ -364,6 +383,10 @@ func ConvertToDomain(b blocks.Block) (domain.Block, error) {
 
 	logIndex := int64(0) // logIndex is the index of the log in the block
 	cumulativeGas := uint64(0)
+	// Ethereum transactionIndex must be dense over the EVM txs we expose
+	// (0..n-1). Fabric tx.Number can gap after config / other-namespace /
+	// non-evm envelopes are filtered; eth_getTransactionByBlock*AndIndex
+	// walks 0..txCount-1.
 	for _, tx := range b.Transactions {
 		// retrieve the Ethereum transaction from the chaincode invocation
 		ethTxBytes, ok := fc.EVMTx(tx)
@@ -378,7 +401,8 @@ func ConvertToDomain(b blocks.Block) (domain.Block, error) {
 		}
 		cumulativeGas += gasUsed
 
-		etx, err := convertTransaction(ethTxBytes, b.Hash, b.Number, tx.Number, tx.ID, status, tx.Status, tx.Event, &logIndex)
+		txIndex := int64(len(ebl.Transactions))
+		etx, err := convertTransaction(ethTxBytes, b.Hash, b.Number, txIndex, tx.ID, status, tx.Status, tx.Event, &logIndex)
 		if err != nil {
 			return domain.Block{}, fmt.Errorf("convert tx %s in block %d: %w", tx.ID, b.Number, err)
 		}
