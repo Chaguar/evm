@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	fxcommon "github.com/hyperledger/fabric-x-evm/common"
 	apifilters "github.com/hyperledger/fabric-x-evm/gateway/api/filters"
 	"github.com/hyperledger/fabric-x-evm/gateway/domain"
 )
@@ -266,7 +267,7 @@ func rpcBlock(b *domain.Block, full bool) *RPCBlock {
 		TotalDifficulty:  hexutil.Big(*big.NewInt(0)),
 		ExtraData:        hexutil.Bytes{},
 		Size:             0,
-		GasLimit:         hexutil.Uint64(0),
+		GasLimit:         hexutil.Uint64(fxcommon.BlockGasLimit),
 		GasUsed:          hexutil.Uint64(b.GasUsed),
 		BaseFeePerGas:    hexutil.Big(*big.NewInt(0)),
 		Timestamp:        hexutil.Uint64(b.Timestamp),
