@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync"
 	"sync/atomic"
 
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
@@ -19,375 +20,301 @@ import (
 	"github.com/hyperledger/fabric-x-sdk/state"
 )
 
-var lkvLogger = flogging.MustGetLogger("endorser.storage.lightkvs")
+var logger = flogging.MustGetLogger("endorser.storage.lightkvs")
 
 // KVS is a versioned world-state store: snapshot reads, block handling, and
 // lifecycle management.
 type KVS = state.KVS
 
-// LightKVS is a lightweight versioned key-value store with snapshot isolation.
-// It supports concurrent readers and a single writer.
+// Revertible is implemented by stores that can roll back to an earlier block,
+// for Hardhat's evm_revert on a testnode.
+type Revertible interface {
+	BlockNumber(ctx context.Context) (uint64, error)
+	RevertToBlock(blockNumber uint64) error
+}
+
+// LightKVS is an in-memory versioned key-value store with snapshot isolation
+// and a bounded history of past blocks. It supports concurrent readers and a
+// single writer.
+//
+// A read at a past block gets the newest retained snapshot at or below it;
+// below the window it fails with state.ErrHistoryUnavailable.
+//
+// RevertToBlock rolls values and versions back. Use it only together with the
+// ledger that validates the read sets, to the same block (testimpl.EvmAPI.Revert
+// does both): a real committer never rolls back.
 type LightKVS struct {
-	// Atomic pointer to current snapshot
-	// Readers get this atomically, writers swap it atomically
-	Current atomic.Pointer[Snapshot]
+	// current is the latest snapshot; readers load it without locking.
+	current atomic.Pointer[snapshot]
 
-	// Ring buffer of recent snapshots for history preservation
-	// Size determines how many snapshots to keep (e.g., 2 for last 2 snapshots)
-	History []atomic.Pointer[Snapshot]
-
-	// Next index in the ring buffer to write to
-	NextIndex atomic.Uint32
+	// mu guards history and count.
+	mu sync.Mutex
+	// history holds past snapshots oldest first; the first count are in use.
+	history []*snapshot
+	count   int
 }
 
-// Snapshot represents an immutable point-in-time view of the key-value store.
-type Snapshot struct {
-	// BlockNumber is the block number of this snapshot
-	BlockNumber uint64
-
-	// Data is the map from key to pointer to immutable value
-	// Multiple snapshots can share pointers to unchanged values
-	Data map[string]*ValueVersion
-
-	// Placeholder is true only for the pre-genesis Snapshot NewLightKVS
-	// constructs, distinguishing it from a real commit of block 0.
-	Placeholder bool
+// snapshot is an immutable view of the store after a block. Snapshots share
+// unchanged values.
+type snapshot struct {
+	blockNumber uint64
+	data        map[string]*valueVersion
+	// placeholder marks the empty snapshot before the first block, to tell it
+	// apart from a real block 0.
+	placeholder bool
 }
 
-// ValueVersion represents a versioned value in the store.
-type ValueVersion struct {
-	// Value is the binary blob stored for this key
-	Value []byte
-
-	// BlockNum is the block number where this write occurred
-	BlockNum uint64
-
-	// TxNum is the transaction number within the block
-	TxNum uint64
-
-	// Version is the monotonically increasing version number for this key
-	Version uint64
-
-	// TxID is the transaction ID
-	TxID string
-
-	// IsDelete indicates if this is a delete operation
-	IsDelete bool
+// valueVersion is a stored value with the write that produced it.
+type valueVersion struct {
+	value    []byte
+	blockNum uint64
+	txNum    uint64
+	version  uint64
+	txID     string
+	isDelete bool
 }
 
-// Reader provides a consistent view of the store at a specific point in time.
-// All Get operations see the state as it was when Begin() was called.
-// Reader implements state.Snapshot for compatibility with StateDB.
-type Reader struct {
-	// Snapshot holds a reference to the immutable snapshot
-	// This prevents the snapshot from being garbage collected
-	Snapshot *Snapshot
+// write is one key's write from a block.
+type write struct {
+	key      string
+	value    []byte // nil is a valid value
+	blockNum uint64
+	txNum    uint64
+	txID     string
+	isDelete bool
 }
 
-// KeyValueVersion represents a key-value pair with version for batch updates.
-type KeyValueVersion struct {
-	Key      string
-	Value    []byte // Can be nil for storing nil values
-	BlockNum uint64
-	TxNum    uint64
-	TxID     string
-	IsDelete bool // True to delete the key, false to store Value (even if nil)
+// snapshotReader is a state.Snapshot over one snapshot.
+type snapshotReader struct {
+	snap *snapshot
 }
 
-// NewLightKVS creates a new empty versioned key-value store.
+// NewLightKVS creates an empty store that keeps historySize past blocks.
+// historySize <= 0 keeps none.
 func NewLightKVS(historySize int) *LightKVS {
-	kvs := &LightKVS{
-		History: make([]atomic.Pointer[Snapshot], historySize),
-	}
-	initial := &Snapshot{
-		BlockNumber: 0,
-		Data:        make(map[string]*ValueVersion),
-		Placeholder: true,
-	}
-	kvs.Current.Store(initial)
-	// NextIndex starts at 0 - history slots are initially nil
-	kvs.NextIndex.Store(0)
+	kvs := &LightKVS{history: make([]*snapshot, max(historySize, 0))}
+	kvs.current.Store(&snapshot{data: map[string]*valueVersion{}, placeholder: true})
 	return kvs
 }
 
 // Snapshot implements state.Snapshotter.
 func (kvs *LightKVS) Snapshot(context.Context) (state.Snapshot, error) {
-	return kvs.newSnapshot(nil)
+	return &snapshotReader{snap: kvs.current.Load()}, nil
 }
 
-// SnapshotAt implements state.Snapshotter.
+// SnapshotAt implements state.Snapshotter. A block at or past the tip gets
+// the tip.
 func (kvs *LightKVS) SnapshotAt(_ context.Context, block uint64) (state.Snapshot, error) {
-	return kvs.newSnapshot(&block)
+	cur := kvs.current.Load()
+	if block >= cur.blockNumber {
+		return &snapshotReader{snap: cur}, nil
+	}
+	kvs.mu.Lock()
+	defer kvs.mu.Unlock()
+	if i := kvs.find(block); i >= 0 {
+		return &snapshotReader{snap: kvs.history[i]}, nil
+	}
+	return nil, fmt.Errorf("%w: block %d", state.ErrHistoryUnavailable, block)
 }
 
-// newSnapshot starts a new read transaction and returns a Reader for the specified block number.
-// The Reader will see a consistent snapshot of the store at the requested block number.
-// nil means latest; a non-nil value is that exact height (including 0 for genesis).
-// If no matching snapshot is found, it returns state.ErrHistoryUnavailable.
-//
-// Readers must call Close() when done to allow garbage collection of old snapshots.
-func (kvs *LightKVS) newSnapshot(blockNumber *uint64) (state.Snapshot, error) {
-	current := kvs.Current.Load()
-
-	// Latest tip.
-	if blockNumber == nil {
-		return &Reader{Snapshot: current}, nil
-	}
-
-	bn := *blockNumber
-
-	// At or past the tip: serve current (covers current height and "future" asks).
-	if bn >= current.BlockNumber {
-		return &Reader{Snapshot: current}, nil
-	}
-
-	// Historical: exact match only.
-	for i := range kvs.History {
-		snapshot := kvs.History[i].Load()
-		if snapshot != nil && snapshot.BlockNumber == bn {
-			return &Reader{Snapshot: snapshot}, nil
+// find returns the index of the newest history entry at or below block, or -1.
+// History is ordered by block number. Callers hold mu.
+func (kvs *LightKVS) find(block uint64) int {
+	for i := kvs.count - 1; i >= 0; i-- {
+		if kvs.history[i].blockNumber <= block {
+			return i
 		}
 	}
-
-	return nil, fmt.Errorf("%w: block %d", state.ErrHistoryUnavailable, bn)
+	return -1
 }
 
-// Get implements blocks.RecordGetter, reading the latest committed state. For a read
-// at a specific block, take a SnapshotAt instead.
+// Get implements blocks.RecordGetter, reading the latest state.
 func (kvs *LightKVS) Get(namespace, key string) (*blocks.WriteRecord, error) {
-	r, err := kvs.newSnapshot(nil)
-	if err != nil {
-		return nil, err
-	}
-	defer r.Close()
-
-	return r.Get(namespace, key)
+	return (&snapshotReader{snap: kvs.current.Load()}).Get(namespace, key)
 }
 
-// Get retrieves the value and version for a key from the reader's snapshot.
-// This implements state.Snapshot with the signature:
-// Get(namespace, key string) (*blocks.WriteRecord, error)
-func (r *Reader) Get(namespace, key string) (*blocks.WriteRecord, error) {
-	if r.Snapshot == nil {
+// Get implements state.Snapshot.
+func (r *snapshotReader) Get(namespace, key string) (*blocks.WriteRecord, error) {
+	if r.snap == nil {
 		return nil, errors.New("reader is closed")
 	}
-
-	// Prepend namespace to key
-	fullKey := namespace + ":" + key
-
-	if vv, ok := r.Snapshot.Data[fullKey]; ok {
-		record := &blocks.WriteRecord{
-			Namespace: namespace,
-			Key:       key,
-			BlockNum:  vv.BlockNum,
-			TxNum:     vv.TxNum,
-			Version:   vv.Version,
-			Value:     vv.Value,
-			IsDelete:  vv.IsDelete,
-			TxID:      vv.TxID,
-		}
-		return record, nil
+	vv, ok := r.snap.data[namespace+":"+key]
+	if !ok {
+		return nil, nil
 	}
-
-	return nil, nil
+	return &blocks.WriteRecord{
+		Namespace: namespace,
+		Key:       key,
+		BlockNum:  vv.blockNum,
+		TxNum:     vv.txNum,
+		Version:   vv.version,
+		Value:     vv.value,
+		IsDelete:  vv.isDelete,
+		TxID:      vv.txID,
+	}, nil
 }
 
-// Close releases the reader's reference to its snapshot.
-// After Close(), the reader cannot be used for further Get operations.
-// This allows Go's GC to clean up the snapshot if no other readers reference it.
-func (r *Reader) Close() error {
-	r.Snapshot = nil
+// Close releases the snapshot.
+func (r *snapshotReader) Close() error {
+	r.snap = nil
 	return nil
-}
-
-// applyUpdates computes new snapshot data by applying updates on top of
-// oldData. Each write takes the key's previous version + 1, so repeated writes
-// to one key within a batch get consecutive versions. A delete is stored as a
-// tombstone, keeping the counter intact across it.
-func applyUpdates(oldData map[string]*ValueVersion, updates []KeyValueVersion) map[string]*ValueVersion {
-	// Nothing to apply: share the old map. Snapshots are immutable and every
-	// mutation path clones first.
-	newData := oldData
-	if len(updates) > 0 {
-		// Shallow clone the map - copies map structure, shares value pointers
-		// This is O(n) but highly optimized in Go's runtime
-		newData = maps.Clone(oldData)
-	}
-
-	// nextVersion holds the version to assign to the *next* write of each key
-	// within this batch, so a key written more than once in one block still
-	// gets consecutive versions instead of all being versioned off oldData.
-	nextVersion := make(map[string]uint64, len(updates))
-
-	for _, update := range updates {
-		version, seen := nextVersion[update.Key]
-		if !seen {
-			version = 0
-			if existing, ok := oldData[update.Key]; ok {
-				version = existing.Version + 1
-			}
-		}
-		nextVersion[update.Key] = version + 1
-
-		// Value can be nil, which is a valid stored value; a delete is kept as
-		// a tombstone record rather than removed so the version counter
-		// survives it.
-		newData[update.Key] = &ValueVersion{
-			Value:    update.Value,
-			BlockNum: update.BlockNum,
-			TxNum:    update.TxNum,
-			Version:  version,
-			TxID:     update.TxID,
-			IsDelete: update.IsDelete,
-		}
-	}
-
-	return newData
-}
-
-// applyBlock swaps in a new snapshot at blockNum with updates applied.
-//
-// It advances even when updates is empty, keeping height equal to ledger height
-// so this KVS can serve as a synchronizer's height reader.
-func (kvs *LightKVS) applyBlock(blockNum uint64, updates []KeyValueVersion) error {
-	// Load current snapshot
-	oldSnapshot := kvs.Current.Load()
-
-	newSnapshot := &Snapshot{
-		BlockNumber: blockNum,
-		Data:        applyUpdates(oldSnapshot.Data, updates),
-	}
-
-	// Get the next history slot to write to
-	idx := kvs.NextIndex.Load()
-
-	// Store old snapshot in the ring buffer
-	kvs.History[idx].Store(oldSnapshot)
-
-	// Advance to next slot (wraps around using modulo)
-	nextIdx := (idx + 1) % uint32(len(kvs.History))
-	kvs.NextIndex.Store(nextIdx)
-
-	// Atomically swap in the new snapshot
-	// New readers will see this snapshot; existing readers keep their old snapshot
-	kvs.Current.Store(newSnapshot)
-
-	return nil
-}
-
-// collectWrites is a private helper that extracts writes from namespace read-write sets
-// and appends them to the provided updates slice.
-func collectWrites(updates *[]KeyValueVersion, nsrwsList []blocks.NsReadWriteSet, blockNum, txNum uint64, txID string, valid bool) {
-	if !valid {
-		// Skip invalid transactions
-		return
-	}
-
-	for _, nsrws := range nsrwsList {
-		for _, w := range nsrws.RWS.Writes {
-			// Create a key that includes the namespace
-			key := nsrws.Namespace + ":" + w.Key
-
-			*updates = append(*updates, KeyValueVersion{
-				Key:      key,
-				Value:    w.Value,
-				BlockNum: blockNum,
-				TxNum:    txNum,
-				TxID:     txID,
-				IsDelete: w.IsDelete,
-			})
-		}
-	}
 }
 
 // Handle implements blocks.BlockHandler, applying a block's valid writes
-// atomically.
-//
-// A tip redelivery is verified, not just skipped: Update derives versions
-// from current state, so re-applying it would double-bump MVCC read-set
-// versions and the committer would reject later transactions on those keys.
-// A shared synchronizer always redelivers identical content on resume, so an
-// identical replay is a no-op and a differing one is a loud error.
-//
-// Anything older than the tip is skipped unverified — LightKVS only retains
-// historySize recent snapshots, so there's nothing left to check it against.
-func (kvs *LightKVS) Handle(ctx context.Context, b blocks.Block) error {
-	lkvLogger.Debugf("LightKVS.Handle() block=%d txs=%d", b.Number, len(b.Transactions))
-	current := kvs.Current.Load()
-	if !current.Placeholder && b.Number < current.BlockNumber {
-		lkvLogger.Debugf("LightKVS.Handle() block=%d skipped (current=%d)", b.Number, current.BlockNumber)
+// atomically. Blocks below the tip are skipped. A redelivery of the tip is
+// checked against what is stored: applying it again would bump versions twice.
+func (kvs *LightKVS) Handle(_ context.Context, b blocks.Block) error {
+	cur := kvs.current.Load()
+	if !cur.placeholder && b.Number < cur.blockNumber {
+		logger.Debugf("block %d skipped (current %d)", b.Number, cur.blockNumber)
 		return nil
 	}
 
-	// Collect all writes from all transactions in the block
-	var allUpdates []KeyValueVersion
-
+	var writes []write
 	for _, tx := range b.Transactions {
 		if !tx.Valid() {
-			lkvLogger.Warnf("LightKVS.Handle() block=%d txID=%s fabric-invalid status=%s reason=%q", b.Number, tx.ID, tx.Status, tx.Reason)
+			logger.Warnf("block %d: tx %s invalid, status %s, reason %q", b.Number, tx.ID, tx.Status, tx.Reason)
+			continue
 		}
-		collectWrites(&allUpdates, tx.NsRWS, b.Number, uint64(tx.Number), tx.ID, tx.Valid())
+		for _, ns := range tx.NsRWS {
+			for _, w := range ns.RWS.Writes {
+				writes = append(writes, write{
+					key:      ns.Namespace + ":" + w.Key,
+					value:    w.Value,
+					blockNum: b.Number,
+					txNum:    uint64(tx.Number),
+					txID:     tx.ID,
+					isDelete: w.IsDelete,
+				})
+			}
+		}
 	}
 
-	if !current.Placeholder && b.Number == current.BlockNumber {
-		if err := verifyReplay(current, allUpdates); err != nil {
-			lkvLogger.Warnf("LightKVS.Handle() block=%d replay mismatch: %v", b.Number, err)
+	if !cur.placeholder && b.Number == cur.blockNumber {
+		if err := verifyReplay(cur, writes); err != nil {
+			logger.Warnf("block %d replay mismatch: %v", b.Number, err)
 			return err
 		}
 		return nil
 	}
 
-	// Applied even with no writes, so the checkpoint tracks ledger height.
-	if err := kvs.applyBlock(b.Number, allUpdates); err != nil {
-		lkvLogger.Warnf("LightKVS.Handle() block=%d apply error: %v", b.Number, err)
-		return err
+	kvs.applyBlock(b.Number, writes)
+	return nil
+}
+
+// applyBlock makes a new snapshot at blockNum and moves the current one into
+// history, forgetting the oldest when it is full. It also runs for a block
+// without writes, so the height follows the ledger.
+func (kvs *LightKVS) applyBlock(blockNum uint64, writes []write) {
+	kvs.mu.Lock()
+	defer kvs.mu.Unlock()
+
+	old := kvs.current.Load()
+	if len(kvs.history) > 0 {
+		if kvs.count == len(kvs.history) {
+			copy(kvs.history, kvs.history[1:])
+			kvs.count--
+		}
+		kvs.history[kvs.count] = old
+		kvs.count++
+	}
+	kvs.current.Store(&snapshot{blockNumber: blockNum, data: applyWrites(old.data, writes)})
+}
+
+// applyWrites returns old with writes applied. Each write takes the key's
+// previous version + 1, so repeated writes to one key in a block get
+// consecutive versions. A delete is kept as a tombstone so the version
+// survives it.
+func applyWrites(old map[string]*valueVersion, writes []write) map[string]*valueVersion {
+	if len(writes) == 0 {
+		return old // snapshots are immutable, so sharing is safe
+	}
+	data := maps.Clone(old)
+	for _, w := range writes {
+		var version uint64
+		if prev, ok := data[w.key]; ok {
+			version = prev.version + 1
+		}
+		data[w.key] = &valueVersion{
+			value:    w.value,
+			blockNum: w.blockNum,
+			txNum:    w.txNum,
+			version:  version,
+			txID:     w.txID,
+			isDelete: w.isDelete,
+		}
+	}
+	return data
+}
+
+// verifyReplay checks a redelivered tip block against the current snapshot.
+// Only the last write per key is stored, so only that is compared.
+func verifyReplay(cur *snapshot, writes []write) error {
+	final := make(map[string]write, len(writes))
+	for _, w := range writes {
+		final[w.key] = w
+	}
+	for key, w := range final {
+		stored, ok := cur.data[key]
+		switch {
+		case !ok:
+			return fmt.Errorf("conflicting write for %q at block=%d: nothing stored for this key, replayed is %s", key, w.blockNum, kind(w.isDelete))
+		case stored.isDelete != w.isDelete:
+			return fmt.Errorf("conflicting write for %q at block=%d: stored is %s, replayed is %s", key, w.blockNum, kind(stored.isDelete), kind(w.isDelete))
+		case stored.txID != w.txID:
+			return fmt.Errorf("conflicting write for %q at block=%d: stored by tx %q, replayed by tx %q", key, w.blockNum, stored.txID, w.txID)
+		case !w.isDelete && !bytes.Equal(stored.value, w.value):
+			return fmt.Errorf("conflicting write for %q at block=%d: stored value (%d bytes) differs from replayed (%d bytes), both from tx %q", key, w.blockNum, len(stored.value), len(w.value), w.txID)
+		}
 	}
 	return nil
 }
 
-// verifyReplay checks a redelivery of the current tip against what's already
-// stored, erroring if the net effect of updates (last write per key wins,
-// matching applyBlock) differs from current. LightKVS stores only the final
-// per-key value after a block's writes, not each write individually, so
-// comparison happens at that same granularity.
-func verifyReplay(current *Snapshot, updates []KeyValueVersion) error {
-	final := make(map[string]KeyValueVersion, len(updates))
-	for _, u := range updates {
-		final[u.Key] = u
+func kind(isDelete bool) string {
+	if isDelete {
+		return "a delete"
 	}
-	for key, u := range final {
-		existing, ok := current.Data[key]
-		if !ok {
-			if u.IsDelete {
-				return fmt.Errorf("conflicting write for %q at block=%d: nothing stored for this key, replayed is a delete", key, u.BlockNum)
-			}
-			return fmt.Errorf("conflicting write for %q at block=%d: nothing stored for this key, replayed is a value write", key, u.BlockNum)
-		}
-		if existing.IsDelete != u.IsDelete {
-			if u.IsDelete {
-				return fmt.Errorf("conflicting write for %q at block=%d: existing value present, replayed is a delete", key, u.BlockNum)
-			}
-			return fmt.Errorf("conflicting write for %q at block=%d: existing is a delete, replayed is a value write", key, u.BlockNum)
-		}
-		if existing.TxID != u.TxID {
-			return fmt.Errorf("conflicting write for %q at block=%d: stored by tx %q, replayed by tx %q", key, u.BlockNum, existing.TxID, u.TxID)
-		}
-		if !u.IsDelete && !bytes.Equal(existing.Value, u.Value) {
-			return fmt.Errorf("conflicting write for %q at block=%d: stored value (%d bytes) differs from replayed (%d bytes), both from tx %q", key, u.BlockNum, len(existing.Value), len(u.Value), u.TxID)
-		}
+	return "a value write"
+}
+
+// RevertToBlock rewinds to the state at blockNumber: values and versions as
+// they were, keys written later gone, and later history dropped. Like
+// SnapshotAt, it uses the newest snapshot at or below blockNumber. Reverting
+// to the tip is a no-op; reverting forward or below the window fails.
+func (kvs *LightKVS) RevertToBlock(blockNumber uint64) error {
+	kvs.mu.Lock()
+	defer kvs.mu.Unlock()
+
+	cur := kvs.current.Load()
+	if blockNumber == cur.blockNumber {
+		return nil
 	}
+	i := -1
+	if blockNumber < cur.blockNumber {
+		i = kvs.find(blockNumber)
+	}
+	if i < 0 {
+		return fmt.Errorf("cannot revert: snapshot not found for block number %d", blockNumber)
+	}
+
+	kvs.current.Store(&snapshot{blockNumber: blockNumber, data: kvs.history[i].data})
+	clear(kvs.history[i:kvs.count])
+	kvs.count = i
+	logger.Debugf("reverted to block %d", blockNumber)
 	return nil
 }
 
-// BlockNumber returns the current snapshot block number.
-// This implements the BlockHeightReader interface for the synchronizer.
-func (kvs *LightKVS) BlockNumber(ctx context.Context) (uint64, error) {
-	snapshot := kvs.Current.Load()
-	return snapshot.BlockNumber, nil
+// HistorySize returns how many past blocks the store keeps.
+func (kvs *LightKVS) HistorySize() int {
+	return len(kvs.history)
 }
 
-// Close is a no-op for LightKVS since there are no resources to clean up.
-// It's provided for interface compatibility.
+// BlockNumber returns the block of the current snapshot.
+func (kvs *LightKVS) BlockNumber(context.Context) (uint64, error) {
+	return kvs.current.Load().blockNumber, nil
+}
+
+// Close is a no-op.
 func (kvs *LightKVS) Close() error {
 	return nil
 }

@@ -69,12 +69,7 @@ func NewEndorserCore(
 		}
 		kvs = writeDB
 	case config.DBMemory:
-		baseLightKVS := storage.NewLightKVS(dbCfg.HistorySize)
-		if testImpl {
-			kvs = storage.NewRevertibleLightKVS(baseLightKVS)
-		} else {
-			kvs = baseLightKVS
-		}
+		kvs = storage.NewLightKVS(dbCfg.HistorySize)
 	case config.DBPebble:
 		pebbleKVS, err := pebble.Open(dbCfg.ConnString, dbCfg.HistorySize, flogging.MustGetLogger("endorser.storage.pebble"))
 		if err != nil {

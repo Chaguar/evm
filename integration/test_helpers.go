@@ -415,8 +415,8 @@ func buildEndorsers(t *testing.T, cfg config.Config, evmConfig execution.EVMConf
 		return nil
 	}
 	ecfg := *cfg.Endorser
-	// LightKVS needs at least one history slot to record the pre-write snapshot on
-	// every Update; config files (fablo.yaml, fabx.yaml) don't set history_size.
+	// Config files (fablo.yaml, fabx.yaml) don't set history_size; keep one
+	// block of history.
 	if ecfg.Database.HistorySize == 0 {
 		ecfg.Database.HistorySize = 1
 	}
