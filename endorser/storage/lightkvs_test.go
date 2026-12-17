@@ -17,17 +17,29 @@ import (
 	"github.com/hyperledger/fabric-x-sdk/state"
 )
 
-// update atomically applies a batch of updates to the store, deriving the
-// block number from the batch's first entry (0 for an empty batch). Test
-// only: nothing in production calls it (blocks only ever arrive as
-// blocks.Block, via Handle) — it exists so tests can drive applyBlock
-// directly with a flat batch instead of building a full blocks.Block.
-func (kvs *LightKVS) update(updates []KeyValueVersion) error {
+// kv is one write for update, with exported fields for terse literals.
+type kv struct {
+	Key      string
+	Value    []byte
+	BlockNum uint64
+	TxNum    uint64
+	TxID     string
+	IsDelete bool
+}
+
+// update applies a batch as one block, numbered after its first entry (0 for
+// an empty batch), so tests can skip building a blocks.Block.
+func (kvs *LightKVS) update(updates []kv) error {
 	blockNum := uint64(0)
 	if len(updates) > 0 {
 		blockNum = updates[0].BlockNum
 	}
-	return kvs.applyBlock(blockNum, updates)
+	writes := make([]write, len(updates))
+	for i, u := range updates {
+		writes[i] = write{key: u.Key, value: u.Value, blockNum: u.BlockNum, txNum: u.TxNum, txID: u.TxID, isDelete: u.IsDelete}
+	}
+	kvs.applyBlock(blockNum, writes)
+	return nil
 }
 
 // TestNewLightKVS tests the creation of a new LightKVS instance
@@ -38,15 +50,15 @@ func TestNewLightKVS(t *testing.T) {
 	}
 
 	// Verify initial snapshot exists and is empty
-	snapshot := kvs.Current.Load()
+	snapshot := kvs.current.Load()
 	if snapshot == nil {
 		t.Fatal("initial snapshot is nil")
 	}
-	if snapshot.BlockNumber != 0 {
-		t.Errorf("expected initial block number 0, got %d", snapshot.BlockNumber)
+	if snapshot.blockNumber != 0 {
+		t.Errorf("expected initial block number 0, got %d", snapshot.blockNumber)
 	}
-	if len(snapshot.Data) != 0 {
-		t.Errorf("expected empty initial data, got %d entries", len(snapshot.Data))
+	if len(snapshot.data) != 0 {
+		t.Errorf("expected empty initial data, got %d entries", len(snapshot.data))
 	}
 }
 
@@ -58,7 +70,7 @@ func TestSnapshotAt_ExplicitZeroIsNotLatest(t *testing.T) {
 	key := "acc:0x1:bal"
 
 	// Genesis empty, then write at block 1 so tip != genesis.
-	if err := kvs.update([]KeyValueVersion{{
+	if err := kvs.update([]kv{{
 		Key: ns + ":" + key, Value: []byte{0x2a}, BlockNum: 1, TxNum: 0, TxID: "tx1",
 	}}); err != nil {
 		t.Fatalf("Update: %v", err)
@@ -105,11 +117,11 @@ func TestSnapshotAt(t *testing.T) {
 	}
 
 	// Verify reader is of correct type
-	r, ok := reader.(*Reader)
+	r, ok := reader.(*snapshotReader)
 	if !ok {
-		t.Fatal("SnapshotAt did not return a *Reader")
+		t.Fatal("SnapshotAt did not return a *reader")
 	}
-	if r.Snapshot == nil {
+	if r.snap == nil {
 		t.Error("reader snapshot is nil")
 	}
 }
@@ -119,7 +131,7 @@ func TestReaderGet(t *testing.T) {
 	kvs := NewLightKVS(1)
 
 	// Add some data
-	updates := []KeyValueVersion{
+	updates := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -194,7 +206,7 @@ func TestReaderGetNilValue(t *testing.T) {
 	kvs := NewLightKVS(1)
 
 	// Add a key with nil value
-	updates := []KeyValueVersion{
+	updates := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    nil,
@@ -242,8 +254,8 @@ func TestReaderClose(t *testing.T) {
 	}
 
 	// Verify snapshot is nil after close (need to type assert to access internal field)
-	r, ok := reader.(*Reader)
-	if ok && r.Snapshot != nil {
+	r, ok := reader.(*snapshotReader)
+	if ok && r.snap != nil {
 		t.Error("snapshot should be nil after Close")
 	}
 
@@ -261,7 +273,7 @@ func TestReaderClose(t *testing.T) {
 func TestUpdate(t *testing.T) {
 	kvs := NewLightKVS(1)
 
-	updates := []KeyValueVersion{
+	updates := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -286,32 +298,32 @@ func TestUpdate(t *testing.T) {
 	}
 
 	// Verify data was updated
-	snapshot := kvs.Current.Load()
-	if snapshot.BlockNumber != 1 {
-		t.Errorf("expected block number 1, got %d", snapshot.BlockNumber)
+	snapshot := kvs.current.Load()
+	if snapshot.blockNumber != 1 {
+		t.Errorf("expected block number 1, got %d", snapshot.blockNumber)
 	}
-	if len(snapshot.Data) != 2 {
-		t.Errorf("expected 2 entries, got %d", len(snapshot.Data))
+	if len(snapshot.data) != 2 {
+		t.Errorf("expected 2 entries, got %d", len(snapshot.data))
 	}
 
 	// Verify values
-	vv1 := snapshot.Data["ns1:key1"]
+	vv1 := snapshot.data["ns1:key1"]
 	if vv1 == nil {
 		t.Fatal("key1 not found")
 	}
-	if string(vv1.Value) != "value1" {
-		t.Errorf("expected 'value1', got '%s'", string(vv1.Value))
+	if string(vv1.value) != "value1" {
+		t.Errorf("expected 'value1', got '%s'", string(vv1.value))
 	}
-	if vv1.Version != 0 {
-		t.Errorf("expected version 0, got %d", vv1.Version)
+	if vv1.version != 0 {
+		t.Errorf("expected version 0, got %d", vv1.version)
 	}
 
-	vv2 := snapshot.Data["ns1:key2"]
+	vv2 := snapshot.data["ns1:key2"]
 	if vv2 == nil {
 		t.Fatal("key2 not found")
 	}
-	if string(vv2.Value) != "value2" {
-		t.Errorf("expected 'value2', got '%s'", string(vv2.Value))
+	if string(vv2.value) != "value2" {
+		t.Errorf("expected 'value2', got '%s'", string(vv2.value))
 	}
 }
 
@@ -320,7 +332,7 @@ func TestUpdateVersionIncrement(t *testing.T) {
 	kvs := NewLightKVS(1)
 
 	// First update
-	updates1 := []KeyValueVersion{
+	updates1 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -335,13 +347,13 @@ func TestUpdateVersionIncrement(t *testing.T) {
 		t.Fatalf("Update failed: %v", err)
 	}
 
-	snapshot := kvs.Current.Load()
-	if snapshot.Data["ns1:key1"].Version != 0 {
-		t.Errorf("expected version 0, got %d", snapshot.Data["ns1:key1"].Version)
+	snapshot := kvs.current.Load()
+	if snapshot.data["ns1:key1"].version != 0 {
+		t.Errorf("expected version 0, got %d", snapshot.data["ns1:key1"].version)
 	}
 
 	// Second update to same key
-	updates2 := []KeyValueVersion{
+	updates2 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value2"),
@@ -356,13 +368,13 @@ func TestUpdateVersionIncrement(t *testing.T) {
 		t.Fatalf("Update failed: %v", err)
 	}
 
-	snapshot = kvs.Current.Load()
-	if snapshot.Data["ns1:key1"].Version != 1 {
-		t.Errorf("expected version 1, got %d", snapshot.Data["ns1:key1"].Version)
+	snapshot = kvs.current.Load()
+	if snapshot.data["ns1:key1"].version != 1 {
+		t.Errorf("expected version 1, got %d", snapshot.data["ns1:key1"].version)
 	}
 
 	// Third update
-	updates3 := []KeyValueVersion{
+	updates3 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value3"),
@@ -377,9 +389,9 @@ func TestUpdateVersionIncrement(t *testing.T) {
 		t.Fatalf("Update failed: %v", err)
 	}
 
-	snapshot = kvs.Current.Load()
-	if snapshot.Data["ns1:key1"].Version != 2 {
-		t.Errorf("expected version 2, got %d", snapshot.Data["ns1:key1"].Version)
+	snapshot = kvs.current.Load()
+	if snapshot.data["ns1:key1"].version != 2 {
+		t.Errorf("expected version 2, got %d", snapshot.data["ns1:key1"].version)
 	}
 }
 
@@ -388,7 +400,7 @@ func TestUpdateDelete(t *testing.T) {
 	kvs := NewLightKVS(1)
 
 	// Add a key
-	updates1 := []KeyValueVersion{
+	updates1 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -404,13 +416,13 @@ func TestUpdateDelete(t *testing.T) {
 	}
 
 	// Verify key exists
-	snapshot := kvs.Current.Load()
-	if _, ok := snapshot.Data["ns1:key1"]; !ok {
+	snapshot := kvs.current.Load()
+	if _, ok := snapshot.data["ns1:key1"]; !ok {
 		t.Fatal("key1 should exist")
 	}
 
 	// Delete the key
-	updates2 := []KeyValueVersion{
+	updates2 := []kv{
 		{
 			Key:      "ns1:key1",
 			IsDelete: true,
@@ -425,9 +437,9 @@ func TestUpdateDelete(t *testing.T) {
 	}
 
 	// Verify key is deleted: stored as a tombstone, not removed.
-	snapshot = kvs.Current.Load()
-	vv, ok := snapshot.Data["ns1:key1"]
-	if !ok || !vv.IsDelete {
+	snapshot = kvs.current.Load()
+	vv, ok := snapshot.data["ns1:key1"]
+	if !ok || !vv.isDelete {
 		t.Errorf("expected key1 to be a tombstone, got %+v (present=%v)", vv, ok)
 	}
 }
@@ -436,14 +448,14 @@ func TestUpdateDelete(t *testing.T) {
 func TestUpdateEmptyBatch(t *testing.T) {
 	kvs := NewLightKVS(1)
 
-	err := kvs.update([]KeyValueVersion{})
+	err := kvs.update([]kv{})
 	if err != nil {
 		t.Fatalf("Update with empty batch failed: %v", err)
 	}
 
-	snapshot := kvs.Current.Load()
-	if snapshot.BlockNumber != 0 {
-		t.Errorf("expected block number 0, got %d", snapshot.BlockNumber)
+	snapshot := kvs.current.Load()
+	if snapshot.blockNumber != 0 {
+		t.Errorf("expected block number 0, got %d", snapshot.blockNumber)
 	}
 }
 
@@ -452,7 +464,7 @@ func TestSnapshotIsolation(t *testing.T) {
 	kvs := NewLightKVS(1)
 
 	// Initial data
-	updates1 := []KeyValueVersion{
+	updates1 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -475,7 +487,7 @@ func TestSnapshotIsolation(t *testing.T) {
 	defer reader1.Close()
 
 	// Update the store
-	updates2 := []KeyValueVersion{
+	updates2 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value2"),
@@ -521,7 +533,7 @@ func TestConcurrentReaders(t *testing.T) {
 	kvs := NewLightKVS(1)
 
 	// Add initial data
-	updates := []KeyValueVersion{
+	updates := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -872,9 +884,9 @@ func TestHandleEmptyBlock(t *testing.T) {
 		t.Fatalf("Handle failed: %v", err)
 	}
 
-	snapshot := kvs.Current.Load()
-	if snapshot.BlockNumber != 1 {
-		t.Errorf("expected block number 1, got %d", snapshot.BlockNumber)
+	snapshot := kvs.current.Load()
+	if snapshot.blockNumber != 1 {
+		t.Errorf("expected block number 1, got %d", snapshot.blockNumber)
 	}
 }
 
@@ -893,7 +905,7 @@ func TestBlockNumber(t *testing.T) {
 	}
 
 	// Update with block 5
-	updates := []KeyValueVersion{
+	updates := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -933,7 +945,7 @@ func TestGetMethod(t *testing.T) {
 	kvs := NewLightKVS(1)
 
 	// Add data
-	updates := []KeyValueVersion{
+	updates := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -965,7 +977,7 @@ func TestGetMethod(t *testing.T) {
 func TestMultipleNamespaces(t *testing.T) {
 	kvs := NewLightKVS(1)
 
-	updates := []KeyValueVersion{
+	updates := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -1036,7 +1048,7 @@ func TestStructuralSharing(t *testing.T) {
 	kvs := NewLightKVS(1)
 
 	// Add initial data
-	updates1 := []KeyValueVersion{
+	updates1 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -1059,11 +1071,11 @@ func TestStructuralSharing(t *testing.T) {
 		t.Fatalf("Update failed: %v", err)
 	}
 
-	snapshot1 := kvs.Current.Load()
-	ptr1 := snapshot1.Data["ns1:key1"]
+	snapshot1 := kvs.current.Load()
+	ptr1 := snapshot1.data["ns1:key1"]
 
 	// Update only key2
-	updates2 := []KeyValueVersion{
+	updates2 := []kv{
 		{
 			Key:      "ns1:key2",
 			Value:    []byte("value2-updated"),
@@ -1078,8 +1090,8 @@ func TestStructuralSharing(t *testing.T) {
 		t.Fatalf("Update failed: %v", err)
 	}
 
-	snapshot2 := kvs.Current.Load()
-	ptr2 := snapshot2.Data["ns1:key1"]
+	snapshot2 := kvs.current.Load()
+	ptr2 := snapshot2.data["ns1:key1"]
 
 	// key1 should share the same pointer (structural sharing)
 	if ptr1 != ptr2 {
@@ -1087,8 +1099,8 @@ func TestStructuralSharing(t *testing.T) {
 	}
 
 	// key2 should have a different pointer
-	ptr1_key2 := snapshot1.Data["ns1:key2"]
-	ptr2_key2 := snapshot2.Data["ns1:key2"]
+	ptr1_key2 := snapshot1.data["ns1:key2"]
+	ptr2_key2 := snapshot2.data["ns1:key2"]
 	if ptr1_key2 == ptr2_key2 {
 		t.Error("expected different pointer for updated key2")
 	}
@@ -1099,7 +1111,7 @@ func TestConcurrentReadersWithUpdates(t *testing.T) {
 	kvs := NewLightKVS(1)
 
 	// Add initial data
-	updates := []KeyValueVersion{
+	updates := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -1151,7 +1163,7 @@ func TestConcurrentReadersWithUpdates(t *testing.T) {
 
 	// Perform updates concurrently (single writer, but testing atomicity)
 	for i := range numUpdates {
-		updates := []KeyValueVersion{
+		updates := []kv{
 			{
 				Key:      "ns1:key1",
 				Value:    []byte("value2"),
@@ -1175,7 +1187,7 @@ func TestSnapshotByBlockNumber(t *testing.T) {
 	kvs := NewLightKVS(2)
 
 	// Add data at block 1
-	updates1 := []KeyValueVersion{
+	updates1 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value_block1"),
@@ -1191,7 +1203,7 @@ func TestSnapshotByBlockNumber(t *testing.T) {
 	}
 
 	// Add data at block 2
-	updates2 := []KeyValueVersion{
+	updates2 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value_block2"),
@@ -1259,7 +1271,7 @@ func TestSnapshotHistoryEviction(t *testing.T) {
 	// Create snapshots for blocks 1, 2, 3, 4
 	// History size is 2, so blocks 1 and 2 should eventually be evicted
 	for i := 1; i <= 4; i++ {
-		updates := []KeyValueVersion{
+		updates := []kv{
 			{
 				Key:      "ns1:key1",
 				Value:    fmt.Appendf(nil, "value_block%d", i),
@@ -1335,7 +1347,7 @@ func TestSnapshotNonExistentBlock(t *testing.T) {
 	kvs := NewLightKVS(2)
 
 	// Add data at block 1
-	updates := []KeyValueVersion{
+	updates := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -1379,7 +1391,7 @@ func TestSnapshotIsolationAcrossBlocks(t *testing.T) {
 	kvs := NewLightKVS(2)
 
 	// Create block 1 with initial value
-	updates1 := []KeyValueVersion{
+	updates1 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value1"),
@@ -1402,7 +1414,7 @@ func TestSnapshotIsolationAcrossBlocks(t *testing.T) {
 	defer reader1.Close()
 
 	// Create block 2 with updated value
-	updates2 := []KeyValueVersion{
+	updates2 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value2"),
@@ -1443,7 +1455,7 @@ func TestSnapshotIsolationAcrossBlocks(t *testing.T) {
 	}
 
 	// Create block 3 with another update
-	updates3 := []KeyValueVersion{
+	updates3 := []kv{
 		{
 			Key:      "ns1:key1",
 			Value:    []byte("value3"),

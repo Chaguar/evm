@@ -51,15 +51,6 @@ func kvsBackends() []kvsBackend {
 			boundedHistory: true,
 		},
 		{
-			name:   "RevertibleLightKVS",
-			newLoc: func(t *testing.T) string { return "" },
-			open: func(t *testing.T, _ string, historySize int) KVS {
-				return NewRevertibleLightKVS(NewLightKVS(historySize))
-			},
-			persistent:     false,
-			boundedHistory: true,
-		},
-		{
 			name:   "pebble",
 			newLoc: func(t *testing.T) string { return t.TempDir() },
 			open: func(t *testing.T, loc string, historySize int) KVS {
