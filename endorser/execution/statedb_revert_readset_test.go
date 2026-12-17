@@ -190,7 +190,7 @@ func TestEVMCaughtRevertKeepsCalleeRead(t *testing.T) {
 	}
 
 	res, err := newTestEngine(backend).Execute(t.Context(),
-		signTestTx(t, types.NewTransaction(0, caller, big.NewInt(0), 200_000, big.NewInt(1), nil)), 1_700_000_000)
+		signTestTx(t, types.NewTransaction(0, caller, big.NewInt(0), 200_000, big.NewInt(1), nil)), 1, 1_700_000_000)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}

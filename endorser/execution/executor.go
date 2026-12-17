@@ -25,6 +25,7 @@ import (
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	"github.com/hyperledger/fabric-x-evm/api/endorsementpb"
 	fxcommon "github.com/hyperledger/fabric-x-evm/common"
+	"github.com/hyperledger/fabric-x-evm/endorser/api"
 	"github.com/hyperledger/fabric-x-sdk/blocks"
 	"github.com/hyperledger/fabric-x-sdk/endorsement"
 	"github.com/hyperledger/fabric-x-sdk/state"
@@ -43,6 +44,18 @@ type EVMConfig struct {
 	ChargeGas bool
 }
 
+// Store is the state the engine reads: snapshots, plus the latest committed
+// height. state.KVS satisfies it.
+type Store interface {
+	state.Snapshotter
+	BlockNumber(ctx context.Context) (uint64, error)
+}
+
+// heightSnapshot is a snapshot that knows the height it reads at.
+type heightSnapshot interface {
+	BlockNumber() uint64
+}
+
 // EVMEngine manages EVM execution and state reads for an endorser.
 // It creates isolated per-transaction snapshots for execution and reads state directly
 // for ChainStateReader calls.
@@ -51,12 +64,12 @@ type EVMEngine struct {
 	monotonicVersions bool
 
 	// kvs provides versioned storage with snapshot isolation
-	kvs       state.Snapshotter
+	kvs       Store
 	evmConfig EVMConfig
 }
 
 // NewEVMEngine creates a new EVMEngine.
-func NewEVMEngine(namespace string, kvs state.Snapshotter, evmConfig EVMConfig, monotonicVersions bool) *EVMEngine {
+func NewEVMEngine(namespace string, kvs Store, evmConfig EVMConfig, monotonicVersions bool) *EVMEngine {
 	return &EVMEngine{
 		namespace:         namespace,
 		kvs:               kvs,
@@ -71,11 +84,12 @@ func NewEVMEngine(namespace string, kvs state.Snapshotter, evmConfig EVMConfig, 
 // so that the resulting read-write set passes MVCC validation at commit time.
 // Reverts produce a valid endorsement (Status 201, reverted in Payload) instead of an error.
 //
-// blockTime is the gateway-supplied Unix second for EVM block.timestamp. It is required
-// (non-zero); the gateway always stamps one value per ExecuteTransaction.
-func (e *EVMEngine) Execute(ctx context.Context, tx *types.Transaction, blockTime uint64) (endorsement.ExecutionResult, error) {
-	logger.Debugf("EVMEngine.Execute() called with tx=%s blockTime=%d", tx.Hash().Hex(), blockTime)
-	ex, err := e.NewTxExecutor(ctx, nil, blockTime)
+// blockNumber and blockTime are the gateway-supplied EVM block.number and block.timestamp
+// (Unix second). blockTime is required (non-zero); the gateway always stamps one value per
+// ExecuteTransaction.
+func (e *EVMEngine) Execute(ctx context.Context, tx *types.Transaction, blockNumber, blockTime uint64) (endorsement.ExecutionResult, error) {
+	logger.Debugf("EVMEngine.Execute() called with tx=%s blockNumber=%d blockTime=%d", tx.Hash().Hex(), blockNumber, blockTime)
+	ex, err := e.NewTxExecutor(ctx, nil, new(big.Int).SetUint64(blockNumber), blockTime)
 	if err != nil {
 		logger.Warnf("EVMEngine.Execute() tx=%s failed to create executor: %v", tx.Hash().Hex(), err)
 		return endorsement.ExecutionResult{}, err
@@ -152,8 +166,10 @@ func NewResult(rws blocks.ReadWriteSet, logs []Log, md *endorsementpb.ExecutionM
 }
 
 // Call executes a read-only call (eth_call semantics) against the state at blockNumber
-// (0 / nil = latest). The EVM block context is not reconstructed for historical blocks —
-// with all forks enabled from block 0 this is harmless.
+// (nil = latest). NUMBER is blockNumber, or for latest the height the state was read at.
+// api.PendingBlock() reads the latest state too, but runs as the next block: NUMBER is
+// that height + 1. The rest of the EVM block context is not reconstructed for historical
+// blocks — with all forks enabled from block 0 this is harmless.
 //
 // TIMESTAMP uses the endorser's wall clock (Unix seconds) so view functions see a time
 // consistent with gateway-stamped Execute. Historical block times are not reconstructed;
@@ -163,7 +179,7 @@ func NewResult(rws blocks.ReadWriteSet, logs []Log, md *endorsementpb.ExecutionM
 func (e *EVMEngine) Call(ctx context.Context, msg ethereum.CallMsg, blockNumber *big.Int) (ret []byte, maxUsedGas uint64, err error) {
 	logger.Debugf("EVMEngine.Call() called with to=%s blockNumber=%v", msg.To, blockNumber)
 	blockTime := uint64(time.Now().Unix())
-	ex, err := e.NewTxExecutor(ctx, blockNumber, blockTime)
+	ex, err := e.NewTxExecutor(ctx, blockNumber, nil, blockTime)
 	if err != nil {
 		logger.Warnf("EVMEngine.Call() failed to create executor: %v", err)
 		return nil, 0, err
@@ -237,13 +253,24 @@ func (e *EVMEngine) openSnapshot(ctx context.Context, ref *uint64) (ReadStore, e
 	return e.kvs.SnapshotAt(ctx, *ref)
 }
 
+// SnapshotHeight returns the height snap, a latest-state snapshot of kvs, reads
+// at. A store whose snapshots don't report it (the query service, the sqlite
+// VersionedDB) gives its height read after opening the view, so the view is no
+// newer.
+func SnapshotHeight(ctx context.Context, kvs Store, snap ReadStore) (uint64, error) {
+	if hs, ok := snap.(heightSnapshot); ok {
+		return hs.BlockNumber(), nil
+	}
+	return kvs.BlockNumber(ctx)
+}
+
 // NewTxExecutor creates a fresh executor with an isolated StateDB over this
-// engine's state. blockNumber selects the Fabric block height for the state
-// snapshot (nil = latest) and is also the EVM block number. blockTime is the
-// Unix second used for EVM block.timestamp (required, non-zero). The caller
-// closes the executor.
-func (e *EVMEngine) NewTxExecutor(ctx context.Context, blockNumber *big.Int, blockTime uint64) (*Executor, error) {
-	ref := resolveStateBlockRef(blockNumber)
+// engine's state. stateRef selects the Fabric block height for the state snapshot (nil = latest).
+// evmNumber and blockTime are EVM block.number and block.timestamp (blockTime required, non-zero).
+// A nil evmNumber follows the state: stateRef, or for latest the snapshot's own height
+// (plus one when stateRef is the pending block). The caller closes the executor.
+func (e *EVMEngine) NewTxExecutor(ctx context.Context, stateRef, evmNumber *big.Int, blockTime uint64) (*Executor, error) {
+	ref := resolveStateBlockRef(stateRef)
 
 	// Begin a new reader to get snapshot isolation
 	reader, err := e.openSnapshot(ctx, ref)
@@ -259,7 +286,22 @@ func (e *EVMEngine) NewTxExecutor(ctx context.Context, blockNumber *big.Int, blo
 	}
 	state := NewStateDBLogger(stateDB)
 
-	ex, err := NewExecutor(state, reader, blockNumber, blockTime, e.evmConfig)
+	if evmNumber == nil {
+		if ref != nil {
+			evmNumber = stateRef
+		} else {
+			height, err := SnapshotHeight(ctx, e.kvs, reader)
+			if err != nil {
+				reader.Close()
+				return nil, err
+			}
+			if api.IsPending(stateRef) {
+				height++
+			}
+			evmNumber = new(big.Int).SetUint64(height)
+		}
+	}
+	ex, err := NewExecutor(state, reader, evmNumber, blockTime, e.evmConfig)
 	if err != nil {
 		reader.Close()
 		return nil, err
