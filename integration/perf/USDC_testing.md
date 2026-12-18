@@ -115,6 +115,8 @@ go test -tags=perf -v ./integration/perf/...
 > go test -tags=perf -v -count=1 ./integration/perf/... -gateway-config fabx-full.yaml
 > make stop-full
 > ```
+> While it runs, the gateway metrics show up in Grafana at http://localhost:3000
+> (dashboard "EVM Gateway Pipeline"), next to the orderer and committer.
 
 Or use the helper target:
 

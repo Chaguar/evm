@@ -1,0 +1,85 @@
+# Gateway config for the fxevm service in compose.fabric-x.full.yaml
+# (profile "gateway"). Same as integration/fabx-full.yaml, but with container
+# hostnames and testdata/crypto mounted at /crypto.
+
+network:
+  protocol: fabric-x
+  channel: mychannel
+  namespace: real
+  ns-version: "0"
+  chain-id: 4011
+
+logging:
+  spec: info
+
+# Scraped by the Prometheus in compose.fabric-x.full.yaml (job evm-gateway).
+monitoring:
+  endpoint: ":2112"
+
+committer:
+  endpoint:
+    host: committer-sidecar
+    port: 4001
+  tls:
+    mode: mtls
+    cert-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.crt
+    key-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.key
+    ca-cert-paths:
+      - /crypto/peerOrganizations/org1.example.com/tlsca/tlsca.org1.example.com-cert.pem
+
+gateway:
+  listen: "0.0.0.0:8545"
+
+  identity:
+    msp-id: Org1MSP
+    msp-dir: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/msp
+
+  database:
+    connection-string: "file:gateway.db?mode=memory&cache=shared"
+
+  orderers:
+    - endpoint:
+        host: orderer-party1-router
+        port: 7050
+      tls:
+        mode: mtls
+        cert-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.crt
+        key-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.key
+        ca-cert-paths:
+          - /crypto/ordererOrganizations/orderer-org-1/tlsca/tlsca.orderer-org-1-cert.pem
+    - endpoint:
+        host: orderer-party2-router
+        port: 7150
+      tls:
+        mode: mtls
+        cert-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.crt
+        key-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.key
+        ca-cert-paths:
+          - /crypto/ordererOrganizations/orderer-org-2/tlsca/tlsca.orderer-org-2-cert.pem
+    - endpoint:
+        host: orderer-party3-router
+        port: 7250
+      tls:
+        mode: mtls
+        cert-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.crt
+        key-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.key
+        ca-cert-paths:
+          - /crypto/ordererOrganizations/orderer-org-3/tlsca/tlsca.orderer-org-3-cert.pem
+    - endpoint:
+        host: orderer-party4-router
+        port: 7350
+      tls:
+        mode: mtls
+        cert-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.crt
+        key-path: /crypto/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.key
+        ca-cert-paths:
+          - /crypto/ordererOrganizations/orderer-org-4/tlsca/tlsca.orderer-org-4-cert.pem
+
+endorser:
+  name: org1
+  identity:
+    msp-id: Org1MSP
+    msp-dir: /crypto/peerOrganizations/org1.example.com/peers/endorser.org1.example.com/msp
+  database:
+    database: memory
+    # connection-string: "file:endorser-org1.db?mode=memory&cache=shared"

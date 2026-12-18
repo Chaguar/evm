@@ -4,7 +4,7 @@ Copyright IBM Corp. All Rights Reserved.
 SPDX-License-Identifier: LGPL-3.0-or-later
 */
 
-package app
+package metrics
 
 import (
 	"crypto/ecdsa"
@@ -25,19 +25,21 @@ import (
 	"time"
 
 	"github.com/hyperledger/fabric-x-evm/common"
-	"github.com/hyperledger/fabric-x-evm/gateway/metrics"
 )
 
-func TestMetricsHTTPServer_ServesPrometheusText(t *testing.T) {
-	metrics.Default().TxReceived.Inc()
+func TestMetricsServer_ServesPrometheusText(t *testing.T) {
+	Default().TxReceived.Inc()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	srv := newMetricsHTTPServer(ln.Addr().String(), nil)
+	srv, err := NewServer(ln.Addr().String(), common.TLSConfig{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
 	go func() {
-		_ = srv.Serve(ln)
+		_ = srv.Server.Serve(ln)
 	}()
 	t.Cleanup(func() { _ = srv.Close() })
 
@@ -47,31 +49,30 @@ func TestMetricsHTTPServer_ServesPrometheusText(t *testing.T) {
 	}
 }
 
-func TestMetricsHTTPServer_ServesOverTLS(t *testing.T) {
-	metrics.Default().TxReceived.Inc()
+func TestMetricsServer_ServesOverTLS(t *testing.T) {
+	Default().TxReceived.Inc()
 
 	dir := t.TempDir()
 	certPath, keyPath := writeTestServerCert(t, dir)
 
-	tlsConf, err := metricsServerTLS(common.TLSConfig{
+	srv, err := NewServer("", common.TLSConfig{
 		Mode:     "tls",
 		CertPath: certPath,
 		KeyPath:  keyPath,
 	})
 	if err != nil {
-		t.Fatalf("metricsServerTLS: %v", err)
+		t.Fatalf("NewServer: %v", err)
 	}
-	if tlsConf == nil {
-		t.Fatal("expected non-nil TLS config for mode tls")
+	if srv.Scheme() != "https" {
+		t.Fatal("expected https for mode tls")
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	srv := newMetricsHTTPServer(ln.Addr().String(), tlsConf)
 	go func() {
-		_ = srv.Serve(tls.NewListener(ln, tlsConf))
+		_ = srv.Server.Serve(tls.NewListener(ln, srv.TLSConfig))
 	}()
 	t.Cleanup(func() { _ = srv.Close() })
 
@@ -82,21 +83,15 @@ func TestMetricsHTTPServer_ServesOverTLS(t *testing.T) {
 	}
 }
 
-func TestMetricsServerTLS_NoneReturnsNil(t *testing.T) {
-	cfg, err := metricsServerTLS(common.TLSConfig{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg != nil {
-		t.Fatal("empty TLS config should mean plain HTTP")
-	}
-
-	cfg, err = metricsServerTLS(common.TLSConfig{Mode: "none"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg != nil {
-		t.Fatal("mode none should mean plain HTTP")
+func TestMetricsServer_NoTLSMeansHTTP(t *testing.T) {
+	for _, mode := range []string{"", "none"} {
+		srv, err := NewServer("", common.TLSConfig{Mode: mode})
+		if err != nil {
+			t.Fatalf("mode %q: %v", mode, err)
+		}
+		if srv.Scheme() != "http" {
+			t.Fatalf("mode %q should mean plain HTTP", mode)
+		}
 	}
 }
 

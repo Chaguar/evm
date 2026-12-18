@@ -40,6 +40,7 @@ import (
 	"github.com/hyperledger/fabric-x-evm/gateway/app"
 	"github.com/hyperledger/fabric-x-evm/gateway/config"
 	"github.com/hyperledger/fabric-x-evm/gateway/core"
+	"github.com/hyperledger/fabric-x-evm/gateway/metrics"
 	"github.com/hyperledger/fabric-x-evm/gateway/testimpl"
 	"github.com/hyperledger/fabric-x-evm/gateway/testimpl/primer"
 	"github.com/hyperledger/fabric-x-evm/synchronizer"
@@ -654,6 +655,9 @@ func NewFabricXTestHarnessWithNotifications(t *testing.T, logger sdk.Logger, evm
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
+	if err := serveMetrics(t, cfg.Monitoring); err != nil {
+		return nil, err
+	}
 
 	endorsers, err := prepareHarnessConfig(t, &cfg, &evmConfig, configOverrides, factory)
 	if err != nil {
@@ -948,4 +952,23 @@ func (tl TestLogger) Warnf(format string, v ...any) {
 func (tl TestLogger) Errorf(format string, v ...any) {
 	tl.T.Helper()
 	tl.T.Logf(tl.ID+" > [ERROR] "+format, v...)
+}
+
+// serveMetrics starts the metrics server as fxevm would, if the config enables it.
+func serveMetrics(t *testing.T, m config.Monitoring) error {
+	if m.Endpoint == "" {
+		return nil
+	}
+	srv, err := metrics.NewServer(m.Endpoint, m.TLS)
+	if err != nil {
+		return fmt.Errorf("monitoring.tls: %w", err)
+	}
+	go func() {
+		if err := srv.Serve(); err != nil {
+			t.Logf("metrics server: %v", err)
+		}
+	}()
+	t.Cleanup(func() { _ = srv.Close() })
+	t.Logf("Prometheus metrics at %s://%s/metrics", srv.Scheme(), m.Endpoint)
+	return nil
 }

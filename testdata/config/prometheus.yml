@@ -158,11 +158,16 @@ scrape_configs:
 
   # ---------------------------------------------------------------------------
   # EVM gateway pipeline metrics
-  # The perf test process runs on the host, accessible via host.docker.internal.
-  # Note: Requires iptables rule to allow Docker containers to access host:
+  # evm-gateway: the fxevm container (make start-full GATEWAY=1).
+  # evm-gateway-host: a gateway or perf test on the host with monitoring.endpoint
+  # :2112 (integration/fabx-full.yaml). On Linux, allow containers to reach it:
   #   sudo iptables -I INPUT -i docker0 -p tcp --dport 2112 -j ACCEPT
+  # Whichever is not running shows as down.
   # ---------------------------------------------------------------------------
   - job_name: "evm-gateway"
     static_configs:
-      - targets: ["host.docker.internal:2112"]
+      - targets: ["fxevm:2112"]
 
+  - job_name: "evm-gateway-host"
+    static_configs:
+      - targets: ["host.docker.internal:2112"]
