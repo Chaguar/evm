@@ -8,13 +8,11 @@ package app
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net/http"
 	"slices"
 	"time"
 
-	"github.com/Chaguar/committer/utils/connection"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	sdk "github.com/hyperledger/fabric-x-sdk"
@@ -55,7 +53,7 @@ type App struct {
 	filterAPI     *filters.FilterAPI
 	rpcServer     *rpc.Server
 	httpServer    *http.Server
-	metricsServer *http.Server
+	metricsServer *metrics.Server
 
 	// beforeServe runs once the initial sync is done and the gateway has started,
 	// before the HTTP server accepts requests. The testnode funds its test
@@ -436,29 +434,13 @@ func (a *App) Run(ctx context.Context) error {
 	})
 
 	if addr := a.cfg.Monitoring.Endpoint; addr != "" {
-		tlsConf, err := metricsServerTLS(a.cfg.Monitoring.TLS)
+		srv, err := metrics.NewServer(addr, a.cfg.Monitoring.TLS)
 		if err != nil {
 			return fmt.Errorf("monitoring.tls: %w", err)
 		}
-		a.metricsServer = newMetricsHTTPServer(addr, tlsConf)
-		g.Go(func() error {
-			scheme := "http"
-			if tlsConf != nil {
-				scheme = "https"
-			}
-			appLogger.Infof("Prometheus metrics listening on %s://%s/metrics", scheme, addr)
-			var serveErr error
-			if tlsConf != nil {
-				// Certs come from TLSConfig; empty paths are intentional.
-				serveErr = a.metricsServer.ListenAndServeTLS("", "")
-			} else {
-				serveErr = a.metricsServer.ListenAndServe()
-			}
-			if serveErr != nil && serveErr != http.ErrServerClosed {
-				return serveErr
-			}
-			return nil
-		})
+		a.metricsServer = srv
+		appLogger.Infof("Prometheus metrics listening on %s://%s/metrics", srv.Scheme(), addr)
+		g.Go(srv.Serve)
 	}
 
 	// Shutdown trigger: fires when any goroutine fails or context is canceled
@@ -468,29 +450,6 @@ func (a *App) Run(ctx context.Context) error {
 	})
 
 	return g.Wait()
-}
-
-// newMetricsHTTPServer serves metrics.Default().Handler() at /metrics.
-// tlsConf nil means plain HTTP; non-nil means HTTPS (and mTLS when ClientAuth is set).
-func newMetricsHTTPServer(addr string, tlsConf *tls.Config) *http.Server {
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", metrics.Default().Handler())
-	return &http.Server{Addr: addr, Handler: mux, TLSConfig: tlsConf}
-}
-
-// metricsServerTLS builds a server tls.Config from the committer-shaped TLSConfig.
-// Empty / "none" mode returns nil (plain HTTP), matching committer monitoring.
-func metricsServerTLS(cfg common.TLSConfig) (*tls.Config, error) {
-	creds, err := connection.NewServerTLSCredentials(connection.TLSConfig{
-		Mode:        cfg.Mode,
-		CertPath:    cfg.CertPath,
-		KeyPath:     cfg.KeyPath,
-		CACertPaths: cfg.CACertPaths,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return creds.CreateServerTLSConfig()
 }
 
 // Shutdown performs graceful shutdown of all application components.

@@ -21,6 +21,7 @@ import (
 	"github.com/hyperledger/fabric-x-evm/endorser/server"
 	"github.com/hyperledger/fabric-x-evm/endorser/storage"
 	"github.com/hyperledger/fabric-x-evm/gateway/config"
+	"github.com/hyperledger/fabric-x-evm/gateway/metrics"
 	"github.com/hyperledger/fabric-x-evm/synchronizer"
 )
 
@@ -34,6 +35,8 @@ type App struct {
 	endorser     *core.Endorser
 	kvs          storage.KVS
 	synchronizer synchronizer.Synchronizer
+
+	metricsServer *metrics.Server
 }
 
 // New builds a standalone endorser App from cfg. cfg.Endorser must be set;
@@ -107,6 +110,16 @@ func (a *App) Run(ctx context.Context) error {
 		return server.ServeEndorser(gctx, a.endorser, a.synchronizer.Ready, a.cfg.Endorser.Server)
 	})
 
+	if addr := a.cfg.Monitoring.Endpoint; addr != "" {
+		srv, err := metrics.NewServer(addr, a.cfg.Monitoring.TLS)
+		if err != nil {
+			return fmt.Errorf("monitoring.tls: %w", err)
+		}
+		a.metricsServer = srv
+		standaloneLogger.Infof("Prometheus metrics listening on %s://%s/metrics", srv.Scheme(), addr)
+		g.Go(srv.Serve)
+	}
+
 	// Shutdown trigger: fires when any goroutine fails or context is canceled.
 	g.Go(func() error {
 		<-gctx.Done()
@@ -118,6 +131,12 @@ func (a *App) Run(ctx context.Context) error {
 
 // Shutdown performs graceful shutdown of all application components.
 func (a *App) Shutdown() error {
+	if a.metricsServer != nil {
+		if err := a.metricsServer.Close(); err != nil {
+			standaloneLogger.Warnf("metrics server close error: %v", err)
+		}
+	}
+
 	standaloneLogger.Debug("closing endorser kvs...")
 	if err := a.kvs.Close(); err != nil {
 		standaloneLogger.Warnf("kvs close error: %v", err)

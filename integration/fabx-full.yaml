@@ -11,6 +11,10 @@ network:
 logging:
   spec: info
 
+# Scraped by the Prometheus in compose.fabric-x.full.yaml (job evm-gateway-host).
+monitoring:
+  endpoint: ":2112"
+
 committer:
   endpoint:
     host: 127.0.0.1

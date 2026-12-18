@@ -14,7 +14,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -36,7 +35,6 @@ import (
 	gwconfig "github.com/hyperledger/fabric-x-evm/gateway/config"
 	gwcore "github.com/hyperledger/fabric-x-evm/gateway/core"
 	"github.com/hyperledger/fabric-x-evm/gateway/domain"
-	gwmetrics "github.com/hyperledger/fabric-x-evm/gateway/metrics"
 	gwtestimpl "github.com/hyperledger/fabric-x-evm/gateway/testimpl"
 	"github.com/hyperledger/fabric-x-evm/integration"
 	sdk "github.com/hyperledger/fabric-x-sdk"
@@ -241,7 +239,6 @@ func perfHandlerChain(completionTracker *TxCompletionTracker) integration.Handle
 }
 
 var gatewayConfig = flag.String("gateway-config", "fabx.yaml", "gateway config file for the Fabric-X network")
-var metricsAddr = flag.String("metrics-addr", "0.0.0.0:2112", "address for Prometheus metrics endpoint")
 var namespace = flag.String("namespace", "real", "namespace to commit transactions to")
 var dataset = flag.String("dataset", "testdata/USDC_dataset.json.gz", "dataset to use")
 var oldqueue = flag.Bool("oldqueue", false, "enable old queue")
@@ -484,22 +481,6 @@ type replayResult struct {
 func runReplayTest(t *testing.T, processingWorkerCount int, submittingWorkerCount int, ordererSubmitterCount int, numOutstandingTx int, cfg replayConfig, gwConfig string) replayResult {
 	// Silence GRPC logging
 	grpclog.SetLoggerV2(grpclog.NewLoggerV2(io.Discard, os.Stderr, os.Stderr))
-
-	// Start the Prometheus metrics HTTP server. All metrics are collected
-	// in-process via gateway/metrics.Default(); the server exposes them at
-	// /metrics on the configured address so Prometheus can scrape the process.
-	{
-		mux := http.NewServeMux()
-		mux.Handle("/metrics", gwmetrics.Default().Handler())
-		srv := &http.Server{Addr: *metricsAddr, Handler: mux}
-		go func() {
-			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				t.Logf("Metrics server error: %v", err)
-			}
-		}()
-		t.Logf("Prometheus metrics available at http://%s/metrics", *metricsAddr)
-		defer srv.Close()
-	}
 
 	// USDC contract address
 	USDCAddr := common.HexToAddress("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")

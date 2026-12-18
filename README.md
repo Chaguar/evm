@@ -91,6 +91,27 @@ make stop-x
 > **Rootless Podman**: pass `DOCKER=podman COMPOSE="podman compose"` to any
 > `make` target that starts or stops containers.
 
+### The full network, with metrics
+
+`make start-full` runs a 4-party Arma orderer and a committer, plus Prometheus
+(http://localhost:9090) and Grafana (http://localhost:3000, admin/admin), which
+has dashboards for the orderer, the committer and the EVM gateway.
+`GATEWAY=1` also builds the image and runs the gateway as a container on
+http://localhost:8545:
+
+```shell
+make init-x                   # one-time
+make start-full GATEWAY=1
+make stop-full
+```
+
+Leave `GATEWAY` out when you run a gateway yourself, such as the perf test
+against this network (see [`USDC_testing.md`](integration/perf/USDC_testing.md)).
+Prometheus also scrapes a gateway on the host at `:2112`, which
+[`integration/fabx-full.yaml`](integration/fabx-full.yaml) enables. On Linux,
+the host firewall must let containers reach that port (see
+[`prometheus.yml`](testdata/config/prometheus.yml)).
+
 ## Configuration
 
 The gateway is configured via a YAML file passed to the `start` command with `-c`:
@@ -108,6 +129,7 @@ example. The top-level sections are:
 | `network`   | Channel, namespace, chain ID, and protocol (`fabric` or `fabric-x`) |
 | `gateway`   | Listen address, identity, database, orderers, committer             |
 | `endorsers` | One entry per embedded endorser peer                                |
+| `monitoring`| Prometheus `/metrics` endpoint and optional TLS                     |
 
 ### Environment variable overrides
 

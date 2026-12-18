@@ -240,7 +240,7 @@ clean-fablo:  ## Prune fablo state
 	rm -rf testdata/fablo/snapshot.fablo.tar.gz
 
 .PHONY: start-full
-start-full: install-chaguar-tools  ## Start the full multi-party fabric-x network (docker)
+start-full: install-chaguar-tools $(if $(GATEWAY),build-image)  ## Start the full multi-party fabric-x network (docker) [GATEWAY=1 adds fxevm]
 	@if nc -z localhost 7050 2>/dev/null; then echo "Error: port 7050 is already in use — stop any running Fabric orderer before starting."; exit 1; fi
 	@mkdir -p \
 		data/orderers/party1-router data/orderers/party1-batcher \
@@ -251,7 +251,7 @@ start-full: install-chaguar-tools  ## Start the full multi-party fabric-x networ
 		data/orderers/party3-consenter data/orderers/party3-assembler \
 		data/orderers/party4-router data/orderers/party4-batcher \
 		data/orderers/party4-consenter data/orderers/party4-assembler \
-		data/committer-org1/db data/committer-org1/sidecar-ledger
+		data/committer-org1/sidecar-ledger
 	@$(COMPOSE) -f compose.fabric-x.full.yaml up -d
 	@echo "Waiting for committer to be ready..."
 	@while ! nc -z localhost 7001 2>/dev/null; do sleep 1; done
@@ -259,10 +259,12 @@ start-full: install-chaguar-tools  ## Start the full multi-party fabric-x networ
 	@while ! nc -z localhost 4001 2>/dev/null; do sleep 1; done
 	$(call create-namespace,$(NS1),$(POLICY),$(NS_ATTEMPTS))
 	$(call create-namespace,$(NS2),$(POLICY),$(NS_ATTEMPTS))
+	@# The gateway goes last, once its namespace exists.
+	$(if $(GATEWAY),@$(COMPOSE) -f compose.fabric-x.full.yaml --profile gateway up -d fxevm)
 
 .PHONY: stop-full
 stop-full:  ## Stop the full multi-party network
-	@$(COMPOSE) -f compose.fabric-x.full.yaml down
+	@$(COMPOSE) -f compose.fabric-x.full.yaml --profile gateway down --volumes
 	@rm -rf data/
 
 .PHONY: test-local
