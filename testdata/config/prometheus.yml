@@ -161,8 +161,40 @@ scrape_configs:
   # The perf test process runs on the host, accessible via host.docker.internal.
   # Note: Requires iptables rule to allow Docker containers to access host:
   #   sudo iptables -I INPUT -i docker0 -p tcp --dport 2112 -j ACCEPT
+  #
+  # Plain HTTP matches fabx.yaml with monitoring.endpoint and no tls block.
   # ---------------------------------------------------------------------------
   - job_name: "evm-gateway"
     static_configs:
       - targets: ["host.docker.internal:2112"]
+
+  # ---------------------------------------------------------------------------
+  # EVM gateway metrics over TLS (example only — keep commented until the
+  # gateway process enables monitoring.tls).
+  #
+  # Gateway side (see integration/fabx.yaml monitoring comment):
+  #   monitoring:
+  #     endpoint: :2112
+  #     tls:
+  #       mode: tls    # or mtls
+  #       cert-path: .../endorser.org1.example.com/tls/server.crt
+  #       key-path:  .../endorser.org1.example.com/tls/server.key
+  #       # for mtls also set:
+  #       # ca-cert-paths:
+  #       #   - .../tlsca.org1.example.com-cert.pem
+  #
+  # Paths below match the compose mount used by committer-sidecar scrapes
+  # (/tls → testdata/crypto). Flip insecure_skip_verify off once the server
+  # cert SAN matches the scrape target host.
+  # ---------------------------------------------------------------------------
+  # - job_name: "evm-gateway-tls"
+  #   static_configs:
+  #     - targets: ["host.docker.internal:2112"]
+  #   scheme: https
+  #   tls_config:
+  #     ca_file: /tls/peerOrganizations/org1.example.com/msp/tlscacerts/tlsca.org1.example.com-cert.pem
+  #     # Uncomment the next two lines when gateway monitoring.tls.mode is mtls:
+  #     # cert_file: /tls/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.crt
+  #     # key_file: /tls/peerOrganizations/org1.example.com/users/User1@org1.example.com/tls/client.key
+  #     insecure_skip_verify: true
 
