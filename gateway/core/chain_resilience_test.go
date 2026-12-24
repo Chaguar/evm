@@ -261,3 +261,26 @@ func TestHandle_AfterRevertLinksToNewTip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, resilienceHash(0xA1), b2.ParentHash)
 }
+
+// A block without a timestamp takes its parent's. One that has a timestamp keeps
+// it, even if that is earlier than its parent's.
+func TestHandle_InheritsParentTimestamp(t *testing.T) {
+	chain, err := NewChain(filepath.Join(t.TempDir(), "gateway.db"))
+	require.NoError(t, err)
+	defer chain.Close()
+
+	for i, tc := range []struct{ in, want int64 }{
+		{0, 0}, // nothing to inherit yet
+		{100, 100},
+		{0, 100},
+		{0, 100},
+		{90, 90},
+		{0, 90},
+	} {
+		num := uint64(i)
+		require.NoError(t, chain.Handle(t.Context(), blocks.Block{Number: num, Hash: resilienceHash(byte(i + 1)), Timestamp: tc.in}))
+		got, err := chain.GetBlockByNumber(t.Context(), num, false)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got.Timestamp, "block %d", num)
+	}
+}

@@ -260,9 +260,9 @@ network values.
 of its local clock (defaults: 10s future / 60s past, `max-timestamp-future` /
 `max-timestamp-past`), then uses it as-is for EVM `block.timestamp` so multi-org RWsets stay
 deterministic. This is **per request / per transaction**, not a single per-block clock:
-endorsement is pre-order and is not re-executed at commit. JSON-RPC `eth_getBlockByNumber`
-timestamps (ledger/API block time) remain a separate path (today set at block parse in fabric-x-sdk)
-and may not match the endorsement-time value contracts saw.
+endorsement is pre-order and is not re-executed at commit. The JSON-RPC
+block timestamp is derived from these values (see [Block representation](#block-representation)),
+so in a block with several transactions it may differ from what an individual contract saw.
 
 **Multi-endorser clock skew**: under N-of-N endorsement policies every endorser must accept the
 gateway timestamp. If one peer's clock is outside the configured window, that peer returns a
@@ -346,7 +346,7 @@ submission, but tooling that checks estimate bounds now gets meaningful numbers.
 | `number` | Fabric block number | |
 | `hash` | Fabric block header hash | |
 | `parentHash` | Fabric previous block hash | |
-| `timestamp` | Node wall-clock time at parse time | **Not** the Fabric block creation time — see note |
+| `timestamp` | Median execution time of the block's transactions | **Not** the Fabric block creation time — see note |
 | `transactions` | Full objects or hashes | only this gateway's namespace — see note |
 | `logsBloom` | `0x` + 512 hex zeros (empty bloom) | always the empty bloom — see Receipt note |
 | `transactionsRoot` | empty-txs hash / zero | no per-block MPT — see note |
@@ -359,10 +359,14 @@ submission, but tooling that checks estimate bounds now gets meaningful numbers.
 | `size` | `0` | |
 | `extraData` | `"0x"` | empty bytes |
 
-**Block timestamp**: The `timestamp` field is set to the node's wall-clock time
-(`time.Now().Unix()`) when the block is received and parsed by the Fabric SDK, as there is no
-authoritative block creation timestamp. Values can diverge across nodes and across restarts. Do
-not use block timestamps for precise time ordering.
+**Block timestamp**: Fabric blocks have no creation time, so `timestamp` is the lower median of
+the `block.timestamp` values the block's committed transactions executed with (reverts included). A
+block without EVM transactions takes its parent's timestamp, or `0` before the first transaction. The
+value depends only on committed data, so gateways serving the same namespace agree on it, also after a
+replay. Two differences from Ethereum:
+
+- It is not guaranteed to be higher than the parent's.
+- It does not advance on an idle chain: `latest` shows when the last transaction executed.
 
 **State and transaction roots**: `transactionsRoot` is the canonical empty-txs hash for empty
 blocks and the zero hash for blocks that contain transactions — it is never a real per-block MPT

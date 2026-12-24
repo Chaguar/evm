@@ -8,6 +8,7 @@ package common
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/hyperledger/fabric-x-evm/api/endorsementpb"
 	"github.com/hyperledger/fabric-x-sdk/blocks"
@@ -157,4 +158,30 @@ func EthTxs(tx blocks.Transaction) ([]EthTx, bool, error) {
 		}
 	}
 	return out, true, nil
+}
+
+// BlockTimestamp returns the lower median of the execution timestamps of the
+// committed Ethereum transactions in txs, or 0 if there are none. It depends only
+// on the block, so every gateway derives the same value, also on replay.
+func BlockTimestamp(txs []blocks.Transaction) int64 {
+	var times []uint64
+	for _, tx := range txs {
+		if _, ok := EVMTxs(tx); !ok || !tx.Valid() {
+			continue
+		}
+		mds, err := UnmarshalBatchExecutionMetadata(tx.Payload)
+		if err != nil {
+			continue
+		}
+		for _, md := range mds {
+			if ts := md.GetTimestamp(); ts != 0 {
+				times = append(times, ts)
+			}
+		}
+	}
+	if len(times) == 0 {
+		return 0
+	}
+	slices.Sort(times)
+	return int64(times[(len(times)-1)/2])
 }

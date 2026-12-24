@@ -95,6 +95,7 @@ func NewDelivery(protocol string, db network.BlockHeightReader, channel, namespa
 
 // nsFilter hides other applications on the channel: it forwards each block with
 // only the transactions in namespace, trimmed to that namespace's read-write set.
+// It also sets the block timestamp, so that every handler sees the same one.
 type nsFilter struct {
 	namespace string
 	handlers  []blocks.BlockHandler
@@ -114,6 +115,8 @@ func (f nsFilter) Handle(ctx context.Context, b blocks.Block) error {
 		}
 	}
 	b.Transactions = txs
+	// The SDK stamps the time of parsing, which differs per node.
+	b.Timestamp = common.BlockTimestamp(txs)
 
 	for _, h := range f.handlers {
 		if err := h.Handle(ctx, b); err != nil {

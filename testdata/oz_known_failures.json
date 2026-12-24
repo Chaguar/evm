@@ -5,12 +5,6 @@
     "note": "block.timestamp is hardcoded (COMPATIBILITY.md); manifests as timestamp diffs, delay/schedule assertions, or vote undercounts since checkpoints never advance."
   },
   {
-    "id": "AccessControlDefaultAdminRules begins a default admin transfer when there is a pending admin transfer should be able to begin a transfer again before acceptSchedule passes",
-    "cause": "hardhat-time-rpc",
-    "note": "Wall-clock timing flake: block.timestamp is real wall-clock at second resolution (evm_increaseTime/evm_setNextBlockTimestamp are no-ops, COMPATIBILITY.md), so the asserted timestamp is off by one when consecutive txs straddle a second boundary. Observed flipping pass/fail across unrelated PR runs (Nov 2026).",
-    "flaky": true
-  },
-  {
     "id": "AccessControlDefaultAdminRules begins a default admin transfer when there is a pending admin transfer should not emit a cancellation event if the new default admin accepted",
     "cause": "fixed-timestamp",
     "note": "block.timestamp is hardcoded (COMPATIBILITY.md); manifests as timestamp diffs, delay/schedule assertions, or vote undercounts since checkpoints never advance."
@@ -517,12 +511,6 @@
     "id": "AccessManager admin operations not subject to a delay role admin operations #grantRole when the user is already a role member with grant delay when decreasing the execution delay when execution delay effect delay has taken effect changes the execution delay",
     "cause": "hardhat-time-rpc",
     "note": "AccessManager gates hasRole()/canCall() on Time.timestamp() reaching a scheduled 'since' timestamp, but evm_increaseTime/evm_setNextBlockTimestamp are no-ops (COMPATIBILITY.md), so that point is never reached in real test time. Manifests as AccessManagerUnauthorizedAccount instead of NotScheduled/NotReady, or stuck getter values."
-  },
-  {
-    "id": "AccessManager admin operations not subject to a delay role admin operations #grantRole when the user is already a role member with grant delay when increasing the execution delay emits event and immediately changes the execution delay",
-    "cause": "fixed-timestamp",
-    "note": "Timing-sensitive: block.timestamp is real wall-clock per tx (no-op RPCs, COMPATIBILITY.md); this assertion has a near-zero margin, so ~1s jitter flips it pass/fail. Confirmed flipping across runs.",
-    "flaky": true
   },
   {
     "id": "AccessManager admin operations not subject to a delay role admin operations #grantRole when the user is already a role member without grant delay when decreasing the execution delay when execution delay effect delay has taken effect changes the execution delay",
@@ -2068,18 +2056,6 @@
   {
     "id": "Governor using $ERC20VotesTimestampMock cancel public after vote started",
     "note": "Cascades from a confirmed racy \"before each\" hook in this same describe block (GovernorHelper.delegate()'s Promise.all race, or a no-op-time-RPC wait race): when the hook races, mocha skips the rest of the block and this test never runs this invocation -- indistinguishable from \"now passing\" to the baseline tool (see Diff's doc comment). When the hook doesn't race, this test runs on its own merits independent of the hook.",
-    "flaky": true
-  },
-  {
-    "id": "Governor using $ERC20VotesTimestampMock frontrun protection using description suffix with protection via proposer suffix proposer can propose",
-    "cause": "fixed-timestamp",
-    "note": "Timing-sensitive: block.timestamp is real wall-clock per tx (no-op RPCs, COMPATIBILITY.md); this assertion has a near-zero margin, so ~1s jitter flips it pass/fail. Confirmed flipping across runs.",
-    "flaky": true
-  },
-  {
-    "id": "Governor using $ERC20VotesTimestampMock frontrun protection using description suffix without protection with proposer suffix but bad address part proposer can propose",
-    "cause": "hardhat-time-rpc",
-    "note": "Timestamp-clock variant of the $ERC20Votes/$ERC20VotesLegacyMock entries: ProposalCreated's voteStart comes from real wall-clock time, so it is off by one when propose and the expected-value read straddle a second boundary.",
     "flaky": true
   },
   {
@@ -3716,6 +3692,12 @@
     "flaky": true
   },
   {
+    "id": "Time clocks timestamp",
+    "cause": "hardhat-time-rpc",
+    "note": "eth_call runs at the current time, but the test compares it with the latest block's timestamp; fails when a second boundary falls between the two (COMPATIBILITY.md).",
+    "flaky": true
+  },
+  {
     "id": "TimelockController dependency can execute after dependency",
     "cause": "execution reverted"
   },
@@ -3932,6 +3914,12 @@
     "cause": "execution reverted"
   },
   {
+    "id": "Votes vote with timestamp performs voting operations reverts if block number >= current block",
+    "cause": "hardhat-time-rpc",
+    "note": "eth_call runs at the current time, but the test compares it with the latest block's timestamp; fails when a second boundary falls between the two (COMPATIBILITY.md).",
+    "flaky": true
+  },
+  {
     "id": "Votes vote with timestamp run votes workflow Compound test suite getPastVotes returns the latest block if >= last checkpoint block",
     "cause": "hardhat-time-rpc"
   },
@@ -3978,6 +3966,12 @@
     "cause": "execution reverted"
   },
   {
+    "id": "VotesExtended checkpoint balances with timestamp reverts if current timepoint <= timepoint",
+    "cause": "hardhat-time-rpc",
+    "note": "eth_call runs at the current time, but the test compares it with the latest block's timestamp; fails when a second boundary falls between the two (COMPATIBILITY.md).",
+    "flaky": true
+  },
+  {
     "id": "VotesExtended checkpoint delegates with blockNumber checkpoint delegates",
     "cause": "execution reverted"
   },
@@ -3988,6 +3982,12 @@
   {
     "id": "VotesExtended checkpoint delegates with timestamp checkpoint delegates",
     "cause": "execution reverted"
+  },
+  {
+    "id": "VotesExtended checkpoint delegates with timestamp reverts if current timepoint <= timepoint",
+    "cause": "hardhat-time-rpc",
+    "note": "eth_call runs at the current time, but the test compares it with the latest block's timestamp; fails when a second boundary falls between the two (COMPATIBILITY.md).",
+    "flaky": true
   },
   {
     "id": "VotesExtended vote with blockNumber ERC-6372 behavior in blockNumber mode should have a correct clock value",
@@ -4034,6 +4034,12 @@
     "id": "VotesExtended vote with timestamp ERC-6372 behavior in timestamp mode should have a correct clock value",
     "cause": "fixed-timestamp",
     "note": "Timing-sensitive: block.timestamp is real wall-clock per tx (no-op RPCs, COMPATIBILITY.md); this assertion has a near-zero margin, so ~1s jitter flips it pass/fail. Confirmed flipping across runs.",
+    "flaky": true
+  },
+  {
+    "id": "VotesExtended vote with timestamp performs voting operations reverts if block number >= current block",
+    "cause": "hardhat-time-rpc",
+    "note": "eth_call runs at the current time, but the test compares it with the latest block's timestamp; fails when a second boundary falls between the two (COMPATIBILITY.md).",
     "flaky": true
   },
   {

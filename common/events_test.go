@@ -331,3 +331,51 @@ func TestEthTxs_LogErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockTimestamp(t *testing.T) {
+	// evmTx is one Fabric tx with one Ethereum tx per timestamp.
+	evmTx := func(times ...uint64) blocks.Transaction {
+		args := make([][]byte, len(times))
+		mds := make([]*endorsementpb.ExecutionMetadata, len(times))
+		for i, ts := range times {
+			args[i] = []byte{0xaa}
+			mds[i] = &endorsementpb.ExecutionMetadata{Status: endorsementpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS, Timestamp: ts}
+		}
+		tx := batchTx(t, args, mds, make([][]Log, len(times)))
+		tx.Status = blocks.StatusCommitted
+		return tx
+	}
+	reverted := batchTx(t, [][]byte{{0xaa}}, []*endorsementpb.ExecutionMetadata{
+		{Status: endorsementpb.ExecutionStatus_EXECUTION_STATUS_REVERTED, Timestamp: 100},
+	}, [][]Log{{}})
+	reverted.Status = blocks.StatusCommitted
+	conflict := evmTx(900)
+	conflict.Status = blocks.StatusMVCCConflict
+	notEVM := evmTx(900)
+	notEVM.EventName = "other"
+	undecodable := evmTx(900)
+	undecodable.Payload = []byte{0xff}
+
+	tests := []struct {
+		name string
+		txs  []blocks.Transaction
+		want int64
+	}{
+		{"no transactions", nil, 0},
+		{"one", []blocks.Transaction{evmTx(100)}, 100},
+		{"odd count, unsorted", []blocks.Transaction{evmTx(103), evmTx(101), evmTx(102)}, 102},
+		{"even count takes the lower", []blocks.Transaction{evmTx(104), evmTx(101), evmTx(103), evmTx(102)}, 102},
+		{"outliers barely count", []blocks.Transaction{evmTx(50), evmTx(100), evmTx(101), evmTx(101), evmTx(110)}, 101},
+		{"several per Fabric tx", []blocks.Transaction{evmTx(101, 102, 103), evmTx(109)}, 102},
+		{"reverted counts", []blocks.Transaction{reverted}, 100},
+		{"others are skipped", []blocks.Transaction{conflict, notEVM, undecodable, evmTx(0), evmTx(100)}, 100},
+		{"only skipped", []blocks.Transaction{conflict, notEVM, undecodable, evmTx(0)}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := BlockTimestamp(tt.txs); got != tt.want {
+				t.Errorf("BlockTimestamp() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

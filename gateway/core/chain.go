@@ -110,6 +110,15 @@ func (c *Chain) Handle(ctx context.Context, b blocks.Block) error {
 	}
 	ebl.ParentHash = parent
 	ebl.StateRoot = types.EmptyRootHash[:]
+	if ebl.Timestamp == 0 {
+		// No transactions to derive it from (see fc.BlockTimestamp).
+		if ebl.Timestamp, err = c.parentTimestamp(ctx, b.Number); err != nil {
+			msg := fmt.Sprintf("Chain.Handle() block=%d parent timestamp lookup error: %v", b.Number, err)
+			logger.Warn(msg)
+			fc.DebugPanic(msg)
+			return err
+		}
+	}
 
 	if err := c.Store.InsertBlock(ctx, ebl); err != nil {
 		// The synchronizer retries a failing handler forever, so surface a
@@ -315,6 +324,19 @@ func (c *Chain) parentHash(ctx context.Context, number uint64) ([]byte, error) {
 		return zero, nil
 	}
 	return h, nil
+}
+
+// parentTimestamp is the timestamp of block number-1 as the store holds it, or 0
+// if there is no such block.
+func (c *Chain) parentTimestamp(ctx context.Context, number uint64) (int64, error) {
+	if number == 0 {
+		return 0, nil
+	}
+	parent, err := c.Store.GetBlockByNumber(ctx, number-1, false)
+	if err != nil || parent == nil {
+		return 0, err
+	}
+	return parent.Timestamp, nil
 }
 
 // EnsureGenesisBlock inserts an empty block 0 if the store has no blocks yet, so
