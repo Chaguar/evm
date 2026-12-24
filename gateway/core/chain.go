@@ -110,6 +110,15 @@ func (c *Chain) Handle(ctx context.Context, b blocks.Block) error {
 	}
 	ebl.ParentHash = parent
 	ebl.StateRoot = types.EmptyRootHash[:]
+	if ebl.Timestamp == 0 {
+		// No transactions to derive it from (see fc.BlockTimestamp).
+		if ebl.Timestamp, err = c.parentTimestamp(ctx, b.Number); err != nil {
+			msg := fmt.Sprintf("Chain.Handle() block=%d parent timestamp lookup error: %v", b.Number, err)
+			logger.Warn(msg)
+			fc.DebugPanic(msg)
+			return err
+		}
+	}
 
 	if err := c.Store.InsertBlock(ctx, ebl); err != nil {
 		// The synchronizer retries a failing handler forever, so surface a
@@ -317,6 +326,19 @@ func (c *Chain) parentHash(ctx context.Context, number uint64) ([]byte, error) {
 	return h, nil
 }
 
+// parentTimestamp is the timestamp of block number-1 as the store holds it, or 0
+// if there is no such block.
+func (c *Chain) parentTimestamp(ctx context.Context, number uint64) (int64, error) {
+	if number == 0 {
+		return 0, nil
+	}
+	parent, err := c.Store.GetBlockByNumber(ctx, number-1, false)
+	if err != nil || parent == nil {
+		return 0, err
+	}
+	return parent.Timestamp, nil
+}
+
 // EnsureGenesisBlock inserts an empty block 0 if the store has no blocks yet, so
 // eth_getBlockByNumber("latest") is never null before the first transaction commits.
 // Real Fabric/fabric-x channels always deliver a genesis block already; this is only
@@ -365,31 +387,34 @@ func ConvertToDomain(b blocks.Block) (domain.Block, error) {
 	logIndex := int64(0) // logIndex is the index of the log in the block
 	cumulativeGas := uint64(0)
 	for _, tx := range b.Transactions {
-		// retrieve the Ethereum transaction from the chaincode invocation
-		ethTxBytes, ok := fc.EVMTx(tx)
+		ethTxs, ok, err := fc.EthTxs(tx)
 		if !ok {
 			// skip non-eth tx
 			continue
 		}
-		succeeded, gasUsed := fc.ExecutionOutcome(tx)
-		status := uint8(0)
-		if succeeded {
-			status = 1
-		}
-		cumulativeGas += gasUsed
-
-		etx, err := convertTransaction(ethTxBytes, b.Hash, b.Number, tx.Number, tx.ID, status, tx.Status, tx.Event, &logIndex)
 		if err != nil {
-			return domain.Block{}, fmt.Errorf("convert tx %s in block %d: %w", tx.ID, b.Number, err)
+			return domain.Block{}, fmt.Errorf("decode tx %s in block %d: %w", tx.ID, b.Number, err)
 		}
-		etx.GasUsed = gasUsed
-		etx.CumulativeGasUsed = cumulativeGas
-		// Diagnostics only, and the reason the filter in Chain.Handle can name the
-		// committer's own code: blocks.Status collapses every code at or above 100
-		// into StatusMalformed, so without these the log could not say which.
-		etx.FabricRawCode, etx.FabricReason = tx.RawCode, tx.Reason
+		for _, e := range ethTxs {
+			status := uint8(0)
+			if e.Succeeded {
+				status = 1
+			}
+			cumulativeGas += e.GasUsed
 
-		ebl.Transactions = append(ebl.Transactions, etx)
+			etx, err := convertTransaction(e.Raw, b.Hash, b.Number, tx.Number, tx.ID, status, tx.Status, e.Logs, &logIndex)
+			if err != nil {
+				return domain.Block{}, fmt.Errorf("convert tx %s in block %d: %w", tx.ID, b.Number, err)
+			}
+			etx.GasUsed = e.GasUsed
+			etx.CumulativeGasUsed = cumulativeGas
+			// Diagnostics only, and the reason the filter in Chain.Handle can name the
+			// committer's own code: blocks.Status collapses every code at or above 100
+			// into StatusMalformed, so without these the log could not say which.
+			etx.FabricRawCode, etx.FabricReason = tx.RawCode, tx.Reason
+
+			ebl.Transactions = append(ebl.Transactions, etx)
+		}
 	}
 	ebl.GasUsed = cumulativeGas
 
@@ -402,7 +427,7 @@ func ConvertToDomain(b blocks.Block) (domain.Block, error) {
 // validation code: it is one blocks.Status whichever path — delivery or notification —
 // produced the block. It is the sole record of whether the commit was Fabric-valid,
 // there being exactly one valid status.
-func convertTransaction(ethTxBytes []byte, blockHash []byte, blockNumber uint64, txIndex int64, txID string, ethStatus uint8, fabricStatus blocks.Status, events []byte, logIndex *int64) (domain.Transaction, error) {
+func convertTransaction(ethTxBytes []byte, blockHash []byte, blockNumber uint64, txIndex int64, txID string, ethStatus uint8, fabricStatus blocks.Status, rawLogs []fc.Log, logIndex *int64) (domain.Transaction, error) {
 	ethTx := &types.Transaction{}
 	if err := ethTx.UnmarshalBinary(ethTxBytes); err != nil {
 		return domain.Transaction{}, fmt.Errorf("invalid tx: %w", err)
@@ -430,12 +455,7 @@ func convertTransaction(ethTxBytes []byte, blockHash []byte, blockNumber uint64,
 
 	var logs []domain.Log
 	// transactions with status 0 (revert, execution failure) never emit logs.
-	if ethStatus == 1 && len(events) > 0 {
-		rawLogs, err := fc.UnmarshalLogs(events)
-		if err != nil {
-			return domain.Transaction{}, fmt.Errorf("parse logs: %w", err)
-		}
-
+	if ethStatus == 1 && len(rawLogs) > 0 {
 		// Convert common.Log to domain.Log with full context
 		logs = []domain.Log{}
 		for _, l := range rawLogs {

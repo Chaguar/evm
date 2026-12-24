@@ -11,6 +11,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/hyperledger/fabric-x-evm/api/endorsementpb"
+	"github.com/hyperledger/fabric-x-evm/common"
 	"github.com/hyperledger/fabric-x-sdk/blocks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,4 +70,29 @@ func TestNsFilter(t *testing.T) {
 	first.err = errors.New("boom")
 	require.Error(t, f.Handle(context.Background(), b))
 	assert.Len(t, second.seen, 2)
+}
+
+func TestNsFilter_SetsBlockTimestamp(t *testing.T) {
+	evmTx := func(ns string, ts uint64) blocks.Transaction {
+		payload, err := common.MarshalBatchExecutionMetadata([]*endorsementpb.ExecutionMetadata{{Timestamp: ts}})
+		require.NoError(t, err)
+		tx := nsTx("tx", ns)
+		tx.Status = blocks.StatusCommitted
+		tx.EventName, tx.InputArgs, tx.Payload = common.ProposalTypeEVMTx, [][]byte{{0xaa}}, payload
+		return tx
+	}
+	h := &recordingHandler{}
+	f := nsFilter{namespace: "evm", handlers: []blocks.BlockHandler{h}}
+
+	// The incoming timestamp and other namespaces have no influence.
+	require.NoError(t, f.Handle(t.Context(), blocks.Block{Number: 1, Timestamp: 999, Transactions: []blocks.Transaction{
+		evmTx("other", 50), evmTx("evm", 100),
+	}}))
+	require.NoError(t, f.Handle(t.Context(), blocks.Block{Number: 2, Timestamp: 999, Transactions: []blocks.Transaction{
+		evmTx("other", 50),
+	}}))
+
+	require.Len(t, h.seen, 2)
+	assert.Equal(t, int64(100), h.seen[0].Timestamp)
+	assert.Zero(t, h.seen[1].Timestamp)
 }
